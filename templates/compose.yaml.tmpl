@@ -1,0 +1,12 @@
+x-app: &app
+{image}  env_file:
+    - path: ./.env
+      required: false
+{db_env}
+services:
+  web:
+    <<: *app
+    restart: unless-stopped
+    ports:
+      - "${{DEPLOYKIT_BIND:-127.0.0.1}}:${{DEPLOYKIT_HOST_PORT:-{port}}}:{port}"
+{worker}{migration}{db}

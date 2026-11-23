@@ -1,0 +1,272 @@
+mod scaffold;
+use crate::{
+    cli::{ask, interactive},
+    compose::Compose,
+    config::{self, Settings, local_path},
+    detect,
+    state::Project,
+};
+use anyhow::{Context, Result, bail, ensure};
+use clap::Args;
+use serde_json::json;
+use std::{
+    collections::BTreeMap,
+    fs::{self, OpenOptions},
+    io::{self, Write},
+    path::Path,
+};
+
+type Files = BTreeMap<String, String>;
+
+#[derive(Args, Default)]
+pub struct Options {
+    /// Appliquer les choix fournis ou détectés sans poser de questions.
+    #[arg(long)]
+    yes: bool,
+    /// Fichier Compose existant, répétable dans l’ordre de fusion.
+    #[arg(long = "compose", value_name = "FICHIER")]
+    compose_files: Vec<String>,
+    /// Fichier d’interpolation de Compose, répétable.
+    #[arg(long = "env-file")]
+    env_files: Vec<String>,
+    /// Fichier ou dossier local partagé avec les versions, répétable.
+    #[arg(long = "runtime-path")]
+    paths: Vec<String>,
+    /// Service à démarrer, répétable.
+    #[arg(long = "service")]
+    services: Vec<String>,
+    /// Dockerfile dont le contexte de build est la racine du dépôt.
+    #[arg(long)]
+    dockerfile: Option<String>,
+    /// Image existante pour générer un Compose.
+    #[arg(long)]
+    image: Option<String>,
+    /// Associer le Dockerfile à un service d’un Compose existant.
+    #[arg(long)]
+    build_service: Option<String>,
+    /// Port TCP du conteneur (défaut : EXPOSE ou 8080).
+    #[arg(long)]
+    port: Option<u16>,
+    /// Générer un service PostgreSQL et son volume.
+    #[arg(long)]
+    postgres: bool,
+    /// Générer le worker avec cette commande au format tableau JSON.
+    #[arg(long)]
+    worker_command: Option<String>,
+    /// Générer une tâche de migration avec cette commande au format tableau JSON.
+    #[arg(long)]
+    migration_command: Option<String>,
+    /// Service de migration existant.
+    #[arg(long)]
+    migrate_service: Option<String>,
+    /// Service de sauvegarde existant.
+    #[arg(long)]
+    backup_service: Option<String>,
+}
+
+fn exists(path: &Path) -> io::Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+pub fn initialize(root: &Path, env: &str, mut o: Options) -> Result<()> {
+    ensure!(
+        !exists(&root.join(config::NAME))?,
+        "{} existe déjà",
+        config::NAME
+    );
+    ensure!(
+        o.yes || interactive(),
+        "pour initialiser sans terminal, fournir --yes"
+    );
+    println!("Application détectée : {}", detect::framework(root));
+    let mut cfg = Settings {
+        compose_files: std::mem::take(&mut o.compose_files),
+        env_files: std::mem::take(&mut o.env_files),
+        runtime_paths: std::mem::take(&mut o.paths),
+        services: std::mem::take(&mut o.services),
+        ..Default::default()
+    };
+    let mut files = Files::new();
+    if cfg.compose_files.is_empty() {
+        cfg.compose_files = choose_compose(root, o.yes)?;
+    }
+    if cfg.compose_files.is_empty() {
+        scaffold::generate(root, &mut o, &mut cfg, &mut files)?;
+    } else {
+        adopt(root, env, &mut o, &mut cfg, &mut files)?;
+    }
+    cfg.migrate = o.migrate_service.into_iter().collect();
+    cfg.backup = o.backup_service.into_iter().collect();
+    cfg.validate()?;
+    let mut outputs: Vec<_> = files.into_iter().collect();
+    outputs.push((config::NAME.into(), toml::to_string_pretty(&cfg)?));
+    write_new(root, outputs, o.yes)
+}
+
+fn choose_compose(root: &Path, yes: bool) -> Result<Vec<String>> {
+    let candidates = detect::compose_files(root);
+    let first = match candidates.as_slice() {
+        [] => return Ok(vec![]),
+        [one] => one.clone(),
+        many if yes => bail!(
+            "plusieurs fichiers Compose trouvés ({}) : choisir avec --compose",
+            many.join(", ")
+        ),
+        many => ask(
+            &format!("Fichier principal ({})", many.join(", ")),
+            &many[0],
+        )?,
+    };
+    ensure!(local_path(&first), "chemin de fichier Compose invalide");
+    let mut out = vec![first.clone()];
+    for ext in ["override.yaml", "override.yml"] {
+        let f = Path::new(&first).with_extension(ext);
+        if root.join(&f).is_file() {
+            out.push(f.to_string_lossy().into_owned());
+            break;
+        }
+    }
+    Ok(out)
+}
+fn optional_choice(label: &str, default: Option<&str>) -> Result<Option<String>> {
+    let s = ask(
+        &format!("{label} (tiret pour ignorer)"),
+        default.unwrap_or("-"),
+    )?;
+    Ok((s != "-").then_some(s))
+}
+
+fn adopt(
+    root: &Path,
+    env: &str,
+    o: &mut Options,
+    cfg: &mut Settings,
+    writes: &mut Files,
+) -> Result<()> {
+    ensure!(
+        o.image.is_none()
+            && o.port.is_none()
+            && !o.postgres
+            && o.worker_command.is_none()
+            && o.migration_command.is_none(),
+        "les options de génération s’appliquent à un nouveau Compose"
+    );
+    cfg.validate()?;
+    for f in &cfg.compose_files {
+        ensure!(root.join(f).is_file(), "fichier Compose introuvable : {f}");
+    }
+    println!("Compose existant : {}", cfg.compose_files.join(", "));
+    let p = Project::new(root.to_owned(), env.into())?;
+    let model = Compose::new(root, &p, cfg, "").model(true)?;
+    let compose_dir = Path::new(&cfg.compose_files[0])
+        .parent()
+        .unwrap_or(Path::new(""));
+    for (name, svc) in &model.services {
+        if let Some(ctx) = svc.build_context() {
+            println!(
+                "  {name} ({})",
+                detect::framework(&root.join(compose_dir).join(ctx))
+            );
+        } else {
+            println!("  {name}");
+        }
+    }
+    if o.migrate_service.is_none() && model.services.contains_key("migrate") {
+        o.migrate_service = Some("migrate".into());
+    }
+    let dockerfile = o.dockerfile.clone().or_else(|| detect::dockerfile(root));
+    if !o.yes {
+        o.migrate_service = optional_choice("Service de migration", o.migrate_service.as_deref())?;
+        o.backup_service = optional_choice("Service de sauvegarde", o.backup_service.as_deref())?;
+        if let Some(file) = &dockerfile
+            && o.build_service.is_none()
+            && model.services.values().all(|v| v.build.is_none())
+        {
+            let suggested = ["web", "app"]
+                .into_iter()
+                .find(|n| model.services.contains_key(*n));
+            o.build_service =
+                optional_choice(&format!("Service à construire avec {file}"), suggested)?;
+        }
+    }
+    for n in cfg
+        .services
+        .iter()
+        .chain(&o.migrate_service)
+        .chain(&o.backup_service)
+        .chain(&o.build_service)
+    {
+        ensure!(model.services.contains_key(n), "service inconnu : {n}");
+    }
+    if let Some(service) = &o.build_service {
+        let file = dockerfile.context("Dockerfile introuvable pour le service à construire")?;
+        ensure!(
+            local_path(&file) && root.join(&file).is_file(),
+            "Dockerfile invalide : {file}"
+        );
+        let levels = compose_dir.components().count();
+        let ctx = if levels == 0 {
+            ".".into()
+        } else {
+            vec![".."; levels].join("/")
+        };
+        let overlay = json!({"services":{(service):{"build":{"context":ctx,"dockerfile":file}}}});
+        let name = "compose.deploykit-build.yaml";
+        writes.insert(
+            name.into(),
+            format!("{}\n", serde_json::to_string_pretty(&overlay)?),
+        );
+        cfg.compose_files.push(name.into());
+    } else {
+        ensure!(
+            o.dockerfile.is_none(),
+            "préciser --build-service pour associer un Dockerfile au Compose existant"
+        );
+    }
+    Ok(())
+}
+
+fn write_new(root: &Path, outputs: Vec<(String, String)>, yes: bool) -> Result<()> {
+    for (n, _) in &outputs {
+        ensure!(!exists(&root.join(n))?, "{n} existe déjà");
+        println!("À créer : {n}");
+    }
+    if !yes {
+        if ask("Afficher le contenu avant l’écriture (oui/non)", "non")? == "oui" {
+            for (n, data) in &outputs {
+                println!("\n--- {n} ---\n{data}");
+            }
+        }
+        if ask("Enregistrer (oui/non)", "oui")? != "oui" {
+            println!("Initialisation annulée.");
+            return Ok(());
+        }
+    }
+    let mut created = vec![];
+    for (name, data) in outputs {
+        let path = root.join(name);
+        let result = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .and_then(|mut f| {
+                created.push(path.clone());
+                f.write_all(data.as_bytes())?;
+                f.sync_all()
+            });
+        if let Err(e) = result {
+            for path in created {
+                let _ = fs::remove_file(path);
+            }
+            return Err(e).with_context(|| format!("écriture de {}", path.display()));
+        }
+    }
+    println!(
+        "Configuration créée. Versionner les fichiers générés, puis utiliser deploykit check et deploykit deploy."
+    );
+    Ok(())
+}
