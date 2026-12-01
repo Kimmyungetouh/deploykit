@@ -4,6 +4,34 @@ use std::{fs, path::Path};
 
 pub const NAME: &str = "deploykit.toml";
 
+// TOML and JSON deserializers can include the supplied value in type errors.
+// The outer context identifies the input file without quoting its contents.
+pub fn deployment_error(error: anyhow::Error, dry_run: bool) -> anyhow::Error {
+    if dry_run {
+        if let Some(toml) = error.downcast_ref::<toml::de::Error>() {
+            let offset = toml
+                .span()
+                .map(|s| format!(" à l’octet {}", s.start))
+                .unwrap_or_default();
+            return anyhow::anyhow!("{NAME} : TOML invalide{offset}");
+        }
+        if let Some(json) = error.downcast_ref::<serde_json::Error>()
+            && !json.is_io()
+        {
+            let context = error
+                .chain()
+                .nth(1)
+                .map_or_else(|| "données JSON".into(), |_| error.to_string());
+            return anyhow::anyhow!(
+                "{context} : JSON invalide (ligne {}, colonne {})",
+                json.line(),
+                json.column()
+            );
+        }
+    }
+    error
+}
+
 #[derive(Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {

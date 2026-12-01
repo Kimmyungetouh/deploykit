@@ -1,11 +1,12 @@
 use crate::{
     config::Settings,
-    process::{command, run},
+    process::{git, run},
 };
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::BTreeSet,
     env,
     ffi::OsString,
     fs::{self, File, OpenOptions},
@@ -64,7 +65,7 @@ pub fn write_json(path: &Path, value: &impl Serialize) -> Result<()> {
 }
 pub fn read_json<T: DeserializeOwned>(path: &Path) -> Result<T> {
     let f = File::open(path).with_context(|| format!("lecture de {}", path.display()))?;
-    Ok(serde_json::from_reader(f)?)
+    serde_json::from_reader(f).with_context(|| format!("lecture de {}", path.display()))
 }
 
 impl Project {
@@ -133,21 +134,56 @@ impl Project {
             .with_context(|| format!("verrou de déploiement indisponible pour {}", self.name))?;
         Ok(f)
     }
-    pub fn snapshot(&self, commit: &str, base: &Path) -> Result<PathBuf> {
+    pub fn snapshot(&self, commit: &str, base: &Path, dry_run: bool) -> Result<PathBuf> {
         let src = base.join("src");
         private_dir(&src)?;
         let tmp = tempfile::tempdir_in(base)?;
         let index = tmp.path().join("index");
-        run(command(&self.root, "git")
-            .env("GIT_INDEX_FILE", &index)
-            .args(["read-tree", commit]))?;
+        let mut options = Vec::new();
+        if dry_run {
+            for setting in [
+                "core.hooksPath=/dev/null",
+                "core.fsmonitor=false",
+                "core.splitIndex=false",
+            ] {
+                options.extend(["-c".to_owned(), setting.to_owned()]);
+            }
+            // Keep the stored blobs for externally filtered files (e.g. Git LFS pointers).
+            let filters = git(&self.root, true)
+                .args([
+                    "config",
+                    "--null",
+                    "--name-only",
+                    "--get-regexp",
+                    r"^filter\..*\.(smudge|process)$",
+                    ".",
+                ])
+                .output()?;
+            ensure!(
+                filters.status.success() || filters.status.code() == Some(1),
+                "lecture des filtres Git impossible"
+            );
+            let names = String::from_utf8(filters.stdout)?;
+            let drivers: BTreeSet<_> = names
+                .split_terminator('\0')
+                .filter_map(|key| key.rsplit_once('.').map(|(driver, _)| driver))
+                .collect();
+            for driver in drivers {
+                for setting in ["process=", "smudge=", "required=false"] {
+                    options.extend(["-c".to_owned(), format!("{driver}.{setting}")]);
+                }
+            }
+        }
+        let snapshot_git = || {
+            let mut cmd = git(&self.root, dry_run);
+            cmd.env("GIT_INDEX_FILE", &index).args(&options);
+            cmd
+        };
+        run(snapshot_git().args(["read-tree", commit]))?;
         let mut prefix = OsString::from("--prefix=");
         prefix.push(&src);
         prefix.push("/");
-        run(command(&self.root, "git")
-            .env("GIT_INDEX_FILE", &index)
-            .args(["checkout-index", "--all"])
-            .arg(prefix))?;
+        run(snapshot_git().args(["checkout-index", "--all"]).arg(prefix))?;
         Ok(src)
     }
     pub fn runtime(&self, src: &Path, cfg: &Settings) -> Result<()> {

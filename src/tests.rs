@@ -112,7 +112,7 @@ fn git_snapshot_uses_committed_files_and_explicit_runtime_paths() -> Result<()> 
     fs::create_dir(root.join("runtime"))?;
     fs::write(root.join("runtime/value"), "shared")?;
     let project = Project::under(root.clone(), "test".into(), state.path());
-    let src = project.snapshot("HEAD", release.path())?;
+    let src = project.snapshot("HEAD", release.path(), false)?;
     assert_eq!(fs::read_to_string(src.join("app"))?, "committed");
     let mut cfg = Settings {
         runtime_paths: vec!["runtime".into()],

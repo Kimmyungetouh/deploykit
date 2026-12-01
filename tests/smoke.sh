@@ -56,6 +56,8 @@ echo one >index.html
 commit one
 one=$(git rev-parse HEAD)
 echo uncommitted >index.html
+DOCKER_HOST="unix://$work/no-docker.sock" DOCKER_CONTEXT= "$kit" deploy "$one" --dry-run
+[[ ! -e "$XDG_STATE_HOME" ]]
 "$first" deploy "$one"
 expect_web one
 [[ "$("$kit" logs worker)" == *"worker-ready"* ]]
@@ -65,6 +67,8 @@ commit two
 "$kit" deploy
 expect_web two
 image_two=$(web_image)
+DOCKER_HOST="unix://$work/no-docker.sock" DOCKER_CONTEXT= "$kit" rollback --dry-run
+expect_web two
 "$kit" rollback
 expect_web one
 status=$("$kit" status)

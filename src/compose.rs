@@ -33,12 +33,40 @@ pub struct Model {
 }
 pub struct Plan {
     pub start: Vec<String>,
+    pub dependencies: BTreeSet<String>,
     groups: Vec<Group>,
 }
 struct Group {
     source: String,
     builder: Option<String>,
     members: Vec<String>,
+    pull: Pull,
+}
+
+enum Pull {
+    Never,
+    Missing,
+    Always,
+    Compose,
+}
+
+impl Plan {
+    pub fn preview_images(&self) {
+        for g in &self.groups {
+            let services = g.members.join(", ");
+            if let Some(builder) = &g.builder {
+                println!("• Construire l’image avec {builder} pour {services}");
+            } else {
+                let action = match g.pull {
+                    Pull::Never => "Utiliser l’image locale (pull_policy=never)",
+                    Pull::Missing => "Récupérer l’image si elle est absente localement",
+                    Pull::Always => "Toujours récupérer l’image (pull_policy=always)",
+                    Pull::Compose => "Récupérer l’image selon la politique Compose",
+                };
+                println!("• {action} pour {services}");
+            }
+        }
+    }
 }
 
 impl Model {
@@ -60,6 +88,7 @@ impl Model {
             "aucun service à démarrer : renseigner services dans deploykit.toml"
         );
         let mut needed = BTreeSet::new();
+        let mut dependencies = BTreeSet::new();
         let mut todo: Vec<_> = start.iter().chain(&s.prepare).map(String::as_str).collect();
         while let Some(n) = todo.pop() {
             if !needed.insert(n) {
@@ -76,12 +105,15 @@ impl Model {
                             || options.get("required").and_then(Value::as_bool) != Some(false)
                         {
                             todo.push(dep);
+                            dependencies.insert(dep.clone());
                         }
                     }
                 }
                 Value::Array(deps) => {
                     for dep in deps {
-                        todo.push(dep.as_str().context("nom de dépendance Compose invalide")?);
+                        let dep = dep.as_str().context("nom de dépendance Compose invalide")?;
+                        todo.push(dep);
+                        dependencies.insert(dep.to_owned());
                     }
                 }
                 Value::Null => (),
@@ -96,7 +128,11 @@ impl Model {
             needed.insert(n);
         }
         let groups = self.image_groups(needed)?;
-        Ok(Plan { start, groups })
+        Ok(Plan {
+            start,
+            dependencies,
+            groups,
+        })
     }
 
     // A service without a build can share the image of a different service.
@@ -115,6 +151,12 @@ impl Model {
                 source: v.image.clone(),
                 builder: None,
                 members: vec![],
+                pull: match v.pull_policy.as_str() {
+                    "never" => Pull::Never,
+                    "" | "missing" | "if_not_present" => Pull::Missing,
+                    "always" => Pull::Always,
+                    _ => Pull::Compose,
+                },
             });
             group.members.push(n.to_owned());
             if v.image.is_empty() {
@@ -129,8 +171,7 @@ impl Model {
                 if let Some(other) = &group.builder {
                     ensure!(
                         svc.build == self.services[other].build,
-                        "plusieurs builds différents produisent {}",
-                        svc.image
+                        "les builds de {n} et {other} diffèrent pour une même image"
                     );
                 } else {
                     group.builder = Some(n.clone());
@@ -177,7 +218,7 @@ impl<'a> Compose<'a> {
         }
         c
     }
-    pub fn model(&self, discovery: bool) -> Result<Model> {
+    pub fn model(&self, discovery: bool, dry_run: bool) -> Result<Model> {
         let mut cmd = self.cmd(discovery);
         cmd.args(["config", "--format", "json"]);
         if discovery {
@@ -189,12 +230,24 @@ impl<'a> Compose<'a> {
                 "--no-path-resolution",
             ]);
         }
-        let m: Model = serde_json::from_slice(&output(&mut cmd)?).context("modèle Compose")?;
+        let m: Model = if dry_run {
+            // Compose diagnostics can quote interpolated settings and invalid .env lines.
+            let result = cmd.output().context("exécution de docker compose config")?;
+            ensure!(
+                result.status.success(),
+                "docker compose config a échoué ({})",
+                result.status
+            );
+            serde_json::from_slice(&result.stdout)
+                .map_err(|_| anyhow::anyhow!("modèle Compose invalide"))?
+        } else {
+            serde_json::from_slice(&output(&mut cmd)?).context("modèle Compose")?
+        };
         ensure!(!m.services.is_empty(), "Compose ne déclare aucun service");
         Ok(m)
     }
 
-    pub fn freeze(&mut self, model: &Model, plan: &Plan, id: &str, dir: &Path) -> Result<()> {
+    pub fn freeze(&mut self, plan: &Plan, id: &str, dir: &Path) -> Result<()> {
         let mut draft = BTreeMap::new();
         let mut final_images = BTreeMap::new();
         let mut builders = vec![];
@@ -231,11 +284,10 @@ impl<'a> Compose<'a> {
                 image_id(self.dir, &tag)?
             } else {
                 let name = &g.members[0];
-                let policy = model.services[name].pull_policy.as_str();
-                if policy != "never" {
+                if !matches!(g.pull, Pull::Never) {
                     let mut pull = self.cmd(false);
                     pull.arg("pull");
-                    if matches!(policy, "" | "missing" | "if_not_present") {
+                    if matches!(g.pull, Pull::Missing) {
                         pull.args(["--policy", "missing"]);
                     }
                     run(pull.arg(name)).with_context(|| format!("récupération de {}", g.source))?;
@@ -281,12 +333,21 @@ fn image_id(dir: &Path, image: &str) -> Result<String> {
     text(command(dir, "docker").args(["image", "inspect", "--format", "{{.Id}}", image]))
         .with_context(|| format!("image locale {image}"))
 }
-pub fn verify_pins(dir: &Path) -> Result<()> {
+pub fn read_pins(dir: &Path) -> Result<BTreeMap<String, String>> {
     let pins: BTreeMap<String, String> = read_json(&dir.join("pins.json"))?;
     ensure!(!pins.is_empty(), "aucune image enregistrée");
+    ensure!(
+        pins.iter()
+            .all(|(tag, digest)| !tag.is_empty() && !digest.is_empty()),
+        "référence d’image enregistrée invalide"
+    );
+    Ok(pins)
+}
+
+pub fn verify_pins(dir: &Path, pins: &BTreeMap<String, String>) -> Result<()> {
     for (tag, digest) in pins {
         ensure!(
-            image_id(dir, &tag)? == digest,
+            image_id(dir, tag)? == *digest,
             "image précédente modifiée : {tag}"
         );
     }

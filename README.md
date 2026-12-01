@@ -10,9 +10,9 @@ Depuis l’archive de sa plateforme, vérifier la somme SHA-256 fournie avec l�
 
 ```sh
 # Exemple pour un serveur Linux x86-64
-sha256sum -c deploykit_0.1.0_linux_amd64.tar.gz.sha256
+sha256sum -c deploykit_0.2.0_linux_amd64.tar.gz.sha256
 mkdir -p deploykit-release
-tar -xzf deploykit_0.1.0_linux_amd64.tar.gz -C deploykit-release
+tar -xzf deploykit_0.2.0_linux_amd64.tar.gz -C deploykit-release
 ./deploykit-release/install.sh
 "$HOME/.local/bin/deploykit" --version
 ```
@@ -103,6 +103,25 @@ Lancer `deploykit` dans un terminal ouvre le menu. Les commandes directes s’ex
 
 Utiliser `--env preprod` ou `DEPLOYKIT_ENV=preprod` pour choisir l’environnement. Le défaut est `local`. Un clone par environnement permet d’attribuer à chacun ses secrets, ses ports et sa base. Le nom du projet Compose dépend du chemin du clone et du nom d’environnement. Une pile déjà en production sous un autre nom demande une bascule explicite, notamment pour les volumes, le proxy et les ports. Pour une branche distante, récupérer la révision avec Git avant de la déployer.
 
+### Simuler une opération
+
+L’option `--dry-run` s’utilise avant ou après la sous-commande. Dans un terminal, `deploykit --dry-run` ouvre le menu en mode simulation pour le déploiement, le retour arrière et l’initialisation proposée quand la configuration est absente.
+
+```sh
+deploykit deploy --dry-run
+deploykit deploy --dry-run ma-branche
+deploykit --env preprod rollback --dry-run
+deploykit init --dry-run
+```
+
+`deploy --dry-run [révision]` prépare une copie temporaire du commit Git choisi, `HEAD` par défaut, et utilise les chemins locaux déclarés pour valider le modèle Compose et afficher les étapes prévues. `rollback --dry-run` consulte l’état de l’environnement en lecture seule pour sélectionner la version précédente ou la dernière version saine après une tentative inaboutie, puis vérifie les fichiers enregistrés de cette version. Le plugin Compose charge le modèle cible pour ces deux opérations. La préparation des images, leur vérification auprès du moteur Docker, le lancement des tâches et les contrôles de santé des conteneurs ont lieu lors de l’exécution réelle.
+
+Le déploiement simulé lit les blobs versionnés sans exécuter les filtres de checkout de Git. Les fichiers de configuration doivent être exploitables tels que versionnés. Les autres fichiers gérés par Git LFS peuvent rester sous forme de pointeurs pendant la simulation.
+
+`init --dry-run` vérifie les collisions et affiche les noms des fichiers proposés. Le plugin Compose est utilisé pour examiner un Compose existant. En terminal, l’assistant pose les questions de configuration sauf avec `--yes`, puis termine après l’aperçu. Sans terminal, il applique les choix fournis et les valeurs par défaut de `--yes`. Si plusieurs fichiers Compose sont détectés, préciser `--compose`. Sans Compose ni Dockerfile, fournir `--image`.
+
+Avec `--dry-run`, `check`, `status` et `logs` effectuent leur consultation habituelle, y compris le suivi avec `logs -f`.
+
 ## Versions, échecs et données
 
 Chaque déploiement conserve une copie des fichiers suivis au commit demandé. Les images concernées, y compris celles partagées entre plusieurs services, reçoivent des tags locaux propres à la tentative. Le kit mémorise aussi leurs identifiants Docker. Les étapes s’enchaînent dans cet ordre.
@@ -115,7 +134,7 @@ Chaque déploiement conserve une copie des fichiers suivis au commit demandé. L
 
 Ajouter un `HEALTHCHECK` à l’image ou un `healthcheck` au service pour vérifier que l’application répond effectivement. Pour un service dépourvu de sonde, Compose vérifie qu’il tourne. Lors d’une bascule partielle, `status` conserve la dernière version saine et indique l’étape tentée. Après un échec, `rollback` réapplique les images et le Compose de cette version. Les migrations restent appliquées et les secrets locaux gardent leurs valeurs courantes. Une restauration de données relève de la procédure du projet.
 
-Les versions et le verrou de déploiement résident dans `$XDG_STATE_HOME/deploykit`, par défaut `~/.local/state/deploykit`. Utiliser le même compte et le même moteur Docker pour chaque opération sur un environnement. Les images et les répertoires des versions sont conservés sur l’hôte. Tenir compte de leur occupation disque et préserver au minimum les versions active et précédente. La v0.1 cible un hôte et une plateforme d’image par environnement. Les sources construites doivent être disponibles dans l’arbre Git du projet, y compris les dépendances de build nécessaires. Les sous-modules Git demandent une préparation spécifique en amont.
+Les versions et le verrou de déploiement résident dans `$XDG_STATE_HOME/deploykit`, par défaut `~/.local/state/deploykit`. Utiliser le même compte et le même moteur Docker pour chaque opération sur un environnement. Les images et les répertoires des versions sont conservés sur l’hôte. Tenir compte de leur occupation disque et préserver au minimum les versions active et précédente. La v0.2 cible un hôte et une plateforme d’image par environnement. Les sources construites doivent être disponibles dans l’arbre Git du projet, y compris les dépendances de build nécessaires. Les sous-modules Git demandent une préparation spécifique en amont.
 
 ## Vérifier et distribuer
 

@@ -4,7 +4,7 @@ use crate::{
     config::{Settings, local_path},
     detect,
 };
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use std::path::Path;
 
 const DB_ENV: &str = r#"  environment:
@@ -34,12 +34,34 @@ volumes:
   pgdata: {}
 "#;
 
-fn task(name: &str, options: &str, raw: Option<&str>) -> Result<String> {
+fn ask_command(label: &str, provided: Option<&str>, dry_run: bool) -> Result<String> {
+    let default = provided.unwrap_or("");
+    if dry_run && !default.is_empty() {
+        let answer = ask(
+            &format!("{label}, tableau JSON ou Entrée pour garder la commande fournie"),
+            "",
+        )?;
+        return Ok(if answer.is_empty() {
+            default.to_owned()
+        } else {
+            answer
+        });
+    }
+    ask(
+        &format!("{label}, tableau JSON ou Entrée pour ignorer"),
+        default,
+    )
+}
+
+fn task(name: &str, options: &str, raw: Option<&str>, dry_run: bool) -> Result<String> {
     let Some(raw) = raw.filter(|s| !s.is_empty()) else {
         return Ok(String::new());
     };
-    let args: Vec<String> =
-        serde_json::from_str(raw).context("commande attendue au format tableau JSON")?;
+    let args: Vec<String> = match serde_json::from_str(raw) {
+        Ok(args) => args,
+        Err(_) if dry_run => bail!("commande attendue au format tableau JSON pour {name}"),
+        Err(err) => return Err(err).context("commande attendue au format tableau JSON"),
+    };
     ensure!(
         args.first().is_some_and(|s| !s.is_empty()),
         "commande vide pour {name}"
@@ -55,6 +77,7 @@ pub(super) fn generate(
     o: &mut Options,
     cfg: &mut Settings,
     files: &mut Files,
+    dry_run: bool,
 ) -> Result<()> {
     ensure!(
         o.build_service.is_none(),
@@ -105,13 +128,15 @@ pub(super) fn generate(
             "répondre oui ou non pour PostgreSQL"
         );
         o.postgres = db == "oui";
-        o.worker_command = Some(ask(
-            "Commande du worker, tableau JSON ou Entrée pour ignorer",
-            o.worker_command.as_deref().unwrap_or(""),
+        o.worker_command = Some(ask_command(
+            "Commande du worker",
+            o.worker_command.as_deref(),
+            dry_run,
         )?);
-        o.migration_command = Some(ask(
-            "Commande de migration, tableau JSON ou Entrée pour ignorer",
-            o.migration_command.as_deref().unwrap_or(""),
+        o.migration_command = Some(ask_command(
+            "Commande de migration",
+            o.migration_command.as_deref(),
+            dry_run,
         )?);
     }
     ensure!(port != 0, "port attendu entre 1 et 65535");
@@ -119,11 +144,13 @@ pub(super) fn generate(
         "worker",
         "restart: unless-stopped",
         o.worker_command.as_deref(),
+        dry_run,
     )?;
     let migration = task(
         "migrate",
         r#"profiles: ["tools"]"#,
         o.migration_command.as_deref(),
+        dry_run,
     )?;
     if !migration.is_empty() {
         o.migrate_service = Some("migrate".into());

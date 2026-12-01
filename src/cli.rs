@@ -22,6 +22,9 @@ struct Cli {
     /// Environnement (défaut : DEPLOYKIT_ENV ou local).
     #[arg(long, global = true, value_name = "NOM")]
     env: Option<String>,
+    /// Simuler les opérations qui modifient le projet ou le déploiement.
+    #[arg(long, global = true)]
+    dry_run: bool,
     #[command(subcommand)]
     action: Option<Action>,
 }
@@ -71,11 +74,14 @@ pub fn ask(label: &str, default: &str) -> Result<String> {
     Ok(if answer.is_empty() { default } else { answer }.to_owned())
 }
 
-fn menu(root: &Path, env: &str) -> Result<Option<Action>> {
+fn menu(root: &Path, env: &str, dry_run: bool) -> Result<Option<Action>> {
     if !root.join(config::NAME).try_exists()? {
         return Ok(Some(Action::Init(Box::default())));
     }
     println!("{} / {env}", root.display());
+    if dry_run {
+        println!("Mode simulation pour le déploiement et le retour arrière.");
+    }
     println!(
         "1. État des services\n2. Déployer une révision\n3. Journaux\n4. Revenir à la version précédente\n5. Valider la configuration\n0. Quitter"
     );
@@ -88,7 +94,9 @@ fn menu(root: &Path, env: &str) -> Result<Option<Action>> {
             follow: true,
             service: None,
         },
-        "4" if ask("Confirmer le retour arrière (oui/non)", "non")? == "oui" => Action::Rollback,
+        "4" if dry_run || ask("Confirmer le retour arrière (oui/non)", "non")? == "oui" => {
+            Action::Rollback
+        }
         "0" | "4" => return Ok(None),
         "5" => Action::Check,
         n => bail!("choix inconnu : {n}"),
@@ -110,10 +118,10 @@ pub fn run() -> Result<()> {
                 .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'),
         "nom d’environnement invalide (1 à 32 minuscules, chiffres ou tirets)"
     );
-    let root = process::project_root()?;
+    let root = process::project_root(cli.dry_run)?;
     let action = match cli.action {
         Some(a) => a,
-        None if interactive() => match menu(&root, &env)? {
+        None if interactive() => match menu(&root, &env, cli.dry_run)? {
             Some(a) => a,
             None => return Ok(()),
         },
@@ -124,7 +132,7 @@ pub fn run() -> Result<()> {
         }
     };
     match action {
-        Action::Init(options) => init::initialize(&root, &env, *options),
+        Action::Init(options) => init::initialize(&root, &env, *options, cli.dry_run),
         Action::Version => {
             println!("deploykit {}", env!("CARGO_PKG_VERSION"));
             Ok(())
@@ -133,9 +141,13 @@ pub fn run() -> Result<()> {
             let p = Project::new(root, env)?;
             match action {
                 Action::Check => p.check(),
-                Action::Deploy { revision } => p.deploy(&revision),
+                Action::Deploy { revision } => p
+                    .deploy(&revision, cli.dry_run)
+                    .map_err(|err| config::deployment_error(err, cli.dry_run)),
                 Action::Status => p.status(),
-                Action::Rollback => p.rollback(),
+                Action::Rollback => p
+                    .rollback(cli.dry_run)
+                    .map_err(|err| config::deployment_error(err, cli.dry_run)),
                 Action::Logs { follow, service } => p.logs(follow, service.as_deref()),
                 Action::Version | Action::Init(_) => unreachable!(),
             }

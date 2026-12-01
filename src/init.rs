@@ -72,16 +72,21 @@ fn exists(path: &Path) -> io::Result<bool> {
     }
 }
 
-pub fn initialize(root: &Path, env: &str, mut o: Options) -> Result<()> {
+pub fn initialize(root: &Path, env: &str, mut o: Options, dry_run: bool) -> Result<()> {
     ensure!(
         !exists(&root.join(config::NAME))?,
         "{} existe déjà",
         config::NAME
     );
+    let has_terminal = interactive();
     ensure!(
-        o.yes || interactive(),
+        dry_run || o.yes || has_terminal,
         "pour initialiser sans terminal, fournir --yes"
     );
+    if dry_run {
+        println!("Simulation de l’initialisation.");
+        o.yes |= !has_terminal;
+    }
     println!("Application détectée : {}", detect::framework(root));
     let mut cfg = Settings {
         compose_files: std::mem::take(&mut o.compose_files),
@@ -95,15 +100,22 @@ pub fn initialize(root: &Path, env: &str, mut o: Options) -> Result<()> {
         cfg.compose_files = choose_compose(root, o.yes)?;
     }
     if cfg.compose_files.is_empty() {
-        scaffold::generate(root, &mut o, &mut cfg, &mut files)?;
+        scaffold::generate(root, &mut o, &mut cfg, &mut files, dry_run)?;
     } else {
-        adopt(root, env, &mut o, &mut cfg, &mut files)?;
+        adopt(root, env, &mut o, &mut cfg, &mut files, dry_run)?;
     }
     cfg.migrate = o.migrate_service.into_iter().collect();
     cfg.backup = o.backup_service.into_iter().collect();
     cfg.validate()?;
     let mut outputs: Vec<_> = files.into_iter().collect();
     outputs.push((config::NAME.into(), toml::to_string_pretty(&cfg)?));
+    for (name, _) in &outputs {
+        ensure!(!exists(&root.join(name))?, "{name} existe déjà");
+        println!("À créer : {name}");
+    }
+    if dry_run {
+        return Ok(());
+    }
     write_new(root, outputs, o.yes)
 }
 
@@ -146,6 +158,7 @@ fn adopt(
     o: &mut Options,
     cfg: &mut Settings,
     writes: &mut Files,
+    dry_run: bool,
 ) -> Result<()> {
     ensure!(
         o.image.is_none()
@@ -161,7 +174,7 @@ fn adopt(
     }
     println!("Compose existant : {}", cfg.compose_files.join(", "));
     let p = Project::new(root.to_owned(), env.into())?;
-    let model = Compose::new(root, &p, cfg, "").model(true)?;
+    let model = Compose::new(root, &p, cfg, "").model(true, dry_run)?;
     let compose_dir = Path::new(&cfg.compose_files[0])
         .parent()
         .unwrap_or(Path::new(""));
@@ -231,10 +244,6 @@ fn adopt(
 }
 
 fn write_new(root: &Path, outputs: Vec<(String, String)>, yes: bool) -> Result<()> {
-    for (n, _) in &outputs {
-        ensure!(!exists(&root.join(n))?, "{n} existe déjà");
-        println!("À créer : {n}");
-    }
     if !yes {
         if ask("Afficher le contenu avant l’écriture (oui/non)", "non")? == "oui" {
             for (n, data) in &outputs {

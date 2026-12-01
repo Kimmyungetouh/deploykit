@@ -12,6 +12,18 @@ pub fn command(dir: &Path, program: &str) -> Command {
     cmd
 }
 
+pub fn git(dir: &Path, dry_run: bool) -> Command {
+    let mut cmd = command(dir, "git");
+    if dry_run {
+        cmd.env("GIT_NO_LAZY_FETCH", "1")
+            .env("GIT_ALLOW_PROTOCOL", "");
+        // The system Git launcher caches xcrun metadata in TMPDIR, which can be in the clone.
+        #[cfg(target_os = "macos")]
+        cmd.env("TMPDIR", "/tmp");
+    }
+    cmd
+}
+
 pub fn run(cmd: &mut Command) -> Result<()> {
     let status = cmd
         .status()
@@ -56,10 +68,10 @@ pub fn with_input(cmd: &mut Command, input: &[u8]) -> Result<()> {
     Ok(written?)
 }
 
-pub fn project_root() -> Result<PathBuf> {
+pub fn project_root(dry_run: bool) -> Result<PathBuf> {
     use std::os::unix::ffi::OsStrExt;
     let wd = std::env::current_dir()?;
-    let root = command(&wd, "git")
+    let root = git(&wd, dry_run)
         .args(["rev-parse", "--show-toplevel"])
         .output();
     if let Ok(out) = root
