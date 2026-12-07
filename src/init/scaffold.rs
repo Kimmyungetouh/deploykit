@@ -74,6 +74,7 @@ fn task(name: &str, options: &str, raw: Option<&str>, dry_run: bool) -> Result<S
 
 pub(super) fn generate(
     root: &Path,
+    framework: &str,
     o: &mut Options,
     cfg: &mut Settings,
     files: &mut Files,
@@ -110,11 +111,19 @@ pub(super) fn generate(
             .context("fournir --image IMAGE ou --dockerfile CHEMIN")?;
         format!("  image: {}\n", serde_json::to_string(image)?)
     };
-    let mut port = o.port.filter(|n| *n != 0).unwrap_or_else(|| {
-        o.dockerfile
-            .as_ref()
-            .map_or(8080, |f| detect::port(&root.join(f)))
-    });
+    let mut port = o
+        .port
+        .filter(|port| *port != 0)
+        .or_else(|| {
+            o.dockerfile
+                .as_ref()
+                .and_then(|file| detect::exposed_port(&root.join(file)))
+        })
+        .unwrap_or(match framework {
+            detect::PHOENIX => 4000,
+            detect::RAILS => 3000,
+            _ => 8080,
+        });
     if !o.yes {
         port = ask("Port TCP écouté dans le conteneur", &port.to_string())?
             .parse()
@@ -133,6 +142,21 @@ pub(super) fn generate(
             o.worker_command.as_deref(),
             dry_run,
         )?);
+        if o.migration_command.is_none() && o.dockerfile.is_some() {
+            match framework {
+                detect::PHOENIX if root.join("rel/overlays/bin/migrate").is_file() => {
+                    println!(
+                        r#"Commande de migration pour la release Phoenix standard ["bin/migrate"]."#
+                    );
+                }
+                detect::RAILS if root.join("bin/rails").is_file() => {
+                    println!(
+                        r#"Si l’image ne prépare pas déjà la base, tu peux saisir ["bin/rails","db:prepare"]."#
+                    );
+                }
+                _ => (),
+            }
+        }
         o.migration_command = Some(ask_command(
             "Commande de migration",
             o.migration_command.as_deref(),
@@ -189,6 +213,15 @@ pub(super) fn generate(
     );
     if o.postgres {
         env.push_str("POSTGRES_DB=app\nPOSTGRES_USER=app\nPOSTGRES_PASSWORD=\n");
+    }
+    match framework {
+        detect::PHOENIX => env.push_str(
+            "# Renseigner les valeurs lues par config/runtime.exs.\n# SECRET_KEY_BASE=\n# PHX_HOST=\n# DATABASE_URL=\n",
+        ),
+        detect::RAILS => env.push_str(
+            "# Renseigner les valeurs attendues par l’application.\n# RAILS_MASTER_KEY=\n# DATABASE_URL=\n",
+        ),
+        _ => (),
     }
     for (name, data) in [
         (".env.example", env.as_str()),

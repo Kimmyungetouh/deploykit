@@ -18,6 +18,23 @@ fn manifests_identify_frameworks_from_direct_dependencies() -> Result<()> {
             "Python / Django",
         ),
         ("requirements.txt", "# Django\ndjango-stubs\n", "Python"),
+        (
+            "mix.exs",
+            "defp deps, do: [{:jason, \"~> 1.4\"}, { \n :phoenix, \"~> 1.8\"}]",
+            detect::PHOENIX,
+        ),
+        (
+            "mix.exs",
+            "# {:phoenix, \"~> 1.8\"}\n[{:phoenix_live_view, \"~> 1.0\"}]",
+            "Elixir",
+        ),
+        ("Gemfile", "gem 'rails', '~> 8.0'\n", detect::RAILS),
+        ("Gemfile", "gem(\"rails\", '~> 8.0')\n", detect::RAILS),
+        (
+            "Gemfile",
+            "# gem 'rails'\ngem 'rails-html-sanitizer'\n",
+            "Ruby",
+        ),
         ("Dockerfile", "FROM scratch\n", "générique"),
     ] {
         let dir = tempdir()?;

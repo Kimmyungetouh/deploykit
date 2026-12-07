@@ -10,9 +10,9 @@ Depuis l’archive de sa plateforme, vérifier la somme SHA-256 fournie avec l�
 
 ```sh
 # Exemple pour un serveur Linux x86-64
-sha256sum -c deploykit_0.2.0_linux_amd64.tar.gz.sha256
+sha256sum -c deploykit_0.3.0_linux_amd64.tar.gz.sha256
 mkdir -p deploykit-release
-tar -xzf deploykit_0.2.0_linux_amd64.tar.gz -C deploykit-release
+tar -xzf deploykit_0.3.0_linux_amd64.tar.gz -C deploykit-release
 ./deploykit-release/install.sh
 "$HOME/.local/bin/deploykit" --version
 ```
@@ -40,7 +40,7 @@ Après avoir modifié et commité `index.html`, lancer `deploykit deploy --env d
 
 ## Initialiser un projet
 
-Dans le dépôt de l’application, `deploykit init` ouvre l’assistant. Il repère les fichiers Compose à la racine et dans `deploy/`. Pour chaque contexte de construction, il cherche les manifestes de langage et les dépendances de Django ou de Loco. La proposition indique les services découverts. Un projet avec un seul Dockerfile peut générer un service web, un worker, une tâche de migration et, si demandé, un PostgreSQL avec volume et contrôle de santé. En l’absence de Dockerfile, fournir l’image à exécuter.
+Dans le dépôt de l’application, `deploykit init` ouvre l’assistant. Il repère les fichiers Compose à la racine et dans `deploy/`. Pour chaque contexte de construction, il cherche les manifestes de langage et les dépendances de Django, Loco, Phoenix ou Ruby on Rails. La proposition indique les services découverts. Un projet avec un seul Dockerfile peut générer un service web, un worker, une tâche de migration et, si demandé, un PostgreSQL avec volume et contrôle de santé. En l’absence de Dockerfile, fournir l’image à exécuter.
 
 Les fichiers générés sont présentés avant écriture. Un Compose existant reste éditable avec les outils habituels. Pour une installation reproductible en CI, fournir les réponses à `init --yes`.
 
@@ -56,6 +56,20 @@ deploykit init --yes --dockerfile Dockerfile --port 8000 \
 ```
 
 Les commandes sont des tableaux d’arguments Docker. `.env.example` décrit les entrées locales. Pour PostgreSQL, définir `POSTGRES_PASSWORD` dans `.env` avant `check`. Les conteneurs applicatifs reçoivent les variables `PGHOST`, `PGUSER`, `PGDATABASE` et `PGPASSWORD`. Si le framework lit une URL, la renseigner aussi dans son environnement. La publication du port web utilise l’interface de bouclage par défaut.
+
+### Phoenix et Ruby on Rails
+
+Deploykit reconnaît Phoenix par la dépendance `:phoenix` de `mix.exs` et Rails par la gem `rails` de `Gemfile`. Pour un nouveau Compose, le port interne suit `--port`, puis le premier port TCP déclaré par `EXPOSE`, puis le défaut du framework (4000 pour Phoenix et 3000 pour Rails). La commande web provient du Dockerfile ou de l’image.
+
+Pour une release Phoenix avec Ecto, `mix phx.gen.release --docker` fournit un Dockerfile et un script de migration. Si l’image contient ce script dans son répertoire de travail, déclare-le comme tâche ponctuelle. Renseigne dans `.env` les variables attendues par `config/runtime.exs`, généralement `SECRET_KEY_BASE`, `PHX_HOST` et `DATABASE_URL` pour une application avec PostgreSQL. [Documentation Phoenix](https://phoenix.hexdocs.pm/releases.html)
+
+```sh
+deploykit init --yes --postgres --migration-command '["bin/migrate"]'
+```
+
+Pour Rails, `deploykit init --yes` peut reprendre le Dockerfile de production généré par Rails. Les Dockerfiles récents peuvent déclarer le port 80 et préparer la base dans leur script d’entrée. Si ton image prévoit une préparation séparée et fournit `bin/rails`, utilise `--migration-command '["bin/rails","db:prepare"]'`. Renseigne dans `.env` les variables attendues par ton application, par exemple `RAILS_MASTER_KEY` si elle utilise les identifiants chiffrés. Avec SQLite, monte un volume persistant sur le dossier de base indiqué par `config/database.yml`. [Guide Rails](https://guides.rubyonrails.org/getting_started.html)
+
+Si Deploykit crée le service PostgreSQL, utilise le nom d’hôte `db` dans `DATABASE_URL` et fais correspondre les identifiants aux valeurs `POSTGRES_*` de `.env`. Déclare une migration et un worker uniquement si l’image fournit les commandes correspondantes.
 
 ### Adopter un Compose existant
 
@@ -134,7 +148,7 @@ Chaque déploiement conserve une copie des fichiers suivis au commit demandé. L
 
 Ajouter un `HEALTHCHECK` à l’image ou un `healthcheck` au service pour vérifier que l’application répond effectivement. Pour un service dépourvu de sonde, Compose vérifie qu’il tourne. Lors d’une bascule partielle, `status` conserve la dernière version saine et indique l’étape tentée. Après un échec, `rollback` réapplique les images et le Compose de cette version. Les migrations restent appliquées et les secrets locaux gardent leurs valeurs courantes. Une restauration de données relève de la procédure du projet.
 
-Les versions et le verrou de déploiement résident dans `$XDG_STATE_HOME/deploykit`, par défaut `~/.local/state/deploykit`. Utiliser le même compte et le même moteur Docker pour chaque opération sur un environnement. Les images et les répertoires des versions sont conservés sur l’hôte. Tenir compte de leur occupation disque et préserver au minimum les versions active et précédente. La v0.2 cible un hôte et une plateforme d’image par environnement. Les sources construites doivent être disponibles dans l’arbre Git du projet, y compris les dépendances de build nécessaires. Les sous-modules Git demandent une préparation spécifique en amont.
+Les versions et le verrou de déploiement résident dans `$XDG_STATE_HOME/deploykit`, par défaut `~/.local/state/deploykit`. Utiliser le même compte et le même moteur Docker pour chaque opération sur un environnement. Les images et les répertoires des versions sont conservés sur l’hôte. Tenir compte de leur occupation disque et préserver au minimum les versions active et précédente. Deploykit cible un hôte et une plateforme d’image par environnement. Les sources construites doivent être disponibles dans l’arbre Git du projet, y compris les dépendances de build nécessaires. Les sous-modules Git demandent une préparation spécifique en amont.
 
 ## Vérifier et distribuer
 

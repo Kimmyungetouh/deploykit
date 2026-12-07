@@ -44,7 +44,7 @@ pub struct Options {
     /// Associer le Dockerfile à un service d’un Compose existant.
     #[arg(long)]
     build_service: Option<String>,
-    /// Port TCP du conteneur (défaut : EXPOSE ou 8080).
+    /// Port TCP du conteneur (défaut : EXPOSE, puis selon le framework).
     #[arg(long)]
     port: Option<u16>,
     /// Générer un service PostgreSQL et son volume.
@@ -87,7 +87,8 @@ pub fn initialize(root: &Path, env: &str, mut o: Options, dry_run: bool) -> Resu
         println!("Simulation de l’initialisation.");
         o.yes |= !has_terminal;
     }
-    println!("Application détectée : {}", detect::framework(root));
+    let framework = detect::framework(root);
+    println!("Application détectée : {framework}");
     let mut cfg = Settings {
         compose_files: std::mem::take(&mut o.compose_files),
         env_files: std::mem::take(&mut o.env_files),
@@ -100,7 +101,7 @@ pub fn initialize(root: &Path, env: &str, mut o: Options, dry_run: bool) -> Resu
         cfg.compose_files = choose_compose(root, o.yes)?;
     }
     if cfg.compose_files.is_empty() {
-        scaffold::generate(root, &mut o, &mut cfg, &mut files, dry_run)?;
+        scaffold::generate(root, framework, &mut o, &mut cfg, &mut files, dry_run)?;
     } else {
         adopt(root, env, &mut o, &mut cfg, &mut files, dry_run)?;
     }
