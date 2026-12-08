@@ -3,6 +3,15 @@ use toml::Value;
 
 pub const PHOENIX: &str = "Elixir / Phoenix";
 pub const RAILS: &str = "Ruby / Rails";
+pub const LARAVEL: &str = "PHP / Laravel";
+pub const NEXT: &str = "JavaScript / Next.js";
+
+fn json_manifest(path: &Path) -> Option<serde_json::Value> {
+    serde_json::from_str(&fs::read_to_string(path).ok()?).ok()
+}
+fn json_dep(manifest: Option<&serde_json::Value>, sections: &[&str], name: &str) -> bool {
+    manifest.is_some_and(|m| sections.iter().any(|s| m[s].get(name).is_some()))
+}
 
 fn manifest(path: &Path) -> Option<Value> {
     fs::read_to_string(path).ok()?.parse().ok()
@@ -89,13 +98,31 @@ pub fn framework(dir: &Path) -> &'static str {
             "Ruby"
         };
     }
-    [
-        ("go.mod", "Go"),
-        ("package.json", "JavaScript / TypeScript"),
-    ]
-    .into_iter()
-    .find(|(file, _)| dir.join(file).is_file())
-    .map_or("générique", |(_, name)| name)
+    // A Laravel application also carries a package.json for its assets.
+    if dir.join("composer.json").is_file() {
+        let composer = json_manifest(&dir.join("composer.json"));
+        return if json_dep(composer.as_ref(), &["require"], "laravel/framework") {
+            LARAVEL
+        } else {
+            "PHP"
+        };
+    }
+    if dir.join("go.mod").is_file() {
+        return "Go";
+    }
+    if dir.join("package.json").is_file() {
+        let package = json_manifest(&dir.join("package.json"));
+        return if json_dep(
+            package.as_ref(),
+            &["dependencies", "devDependencies"],
+            "next",
+        ) {
+            NEXT
+        } else {
+            "JavaScript / TypeScript"
+        };
+    }
+    crate::lang::tr("generic", "générique")
 }
 
 pub fn compose_files(root: &Path) -> Vec<String> {

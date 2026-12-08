@@ -76,6 +76,7 @@ impl Fixture {
         command
             .current_dir(&self.clone)
             .env("DEPLOYKIT_ENV", "local")
+            .env_remove("DEPLOYKIT_LANG")
             .env("XDG_STATE_HOME", &self.xdg)
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_CONFIG_NOSYSTEM", "1");
@@ -83,7 +84,7 @@ impl Fixture {
     }
 
     fn cli(&self) -> Result<Command> {
-        let mut command = self.command(env!("CARGO_BIN_EXE_deploykit"));
+        let mut command = self.command(env!("CARGO_BIN_EXE_depkit"));
         let existing_path = env::var_os("PATH").unwrap_or_default();
         let path = env::join_paths(
             std::iter::once(self.bin.clone()).chain(env::split_paths(&existing_path)),
@@ -302,7 +303,7 @@ migrate = ["release-migrate"]
     assert!(!report.contains(runtime_value));
     let report = report.to_lowercase();
     for (task, service) in [
-        ("sauvegarde", "release-backup"),
+        ("backup", "release-backup"),
         ("migration", "release-migrate"),
     ] {
         assert!(
@@ -463,10 +464,94 @@ fn rollback_dry_run_reports_the_previous_or_last_healthy_release_without_locking
 }
 
 #[test]
+fn recorded_releases_are_selected_and_previewed_without_writes() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let (name, project) = fixture.project();
+    let commits = ["1", "2", "3"].map(|digit| digit.repeat(40));
+    let [newest, active, oldest] = [
+        release(&project, &name, &commits[0], "newest-web")?,
+        release(&project, &name, &commits[1], "active-web")?,
+        release(&project, &name, &commits[2], "oldest-web")?,
+    ];
+    fs::create_dir(project.join("releases/abandoned-attempt"))?;
+    let state = project.join("state.json");
+    fs::write(
+        &state,
+        serde_json::to_vec(&json!({
+            "active": active,
+            "previous": newest,
+            "history": [newest, active, oldest],
+        }))?,
+    )?;
+    let before = tree(&fixture.xdg)?;
+
+    let report = success(
+        fixture
+            .cli()?
+            .args(["rollback", "--dry-run", &commits[2][..8]])
+            .output()?,
+    )?;
+    assert_contains_all(&report, &[&commits[2], "oldest-web", "requested release"]);
+    let report = success(
+        fixture
+            .cli()?
+            .args(["rollback", "--dry-run", newest["id"].as_str().unwrap()])
+            .output()?,
+    )?;
+    assert_contains_all(&report, &[&commits[0], "newest-web"]);
+    let error = failure(
+        fixture
+            .cli()?
+            .args(["rollback", "--dry-run", "4444"])
+            .output()?,
+    )?;
+    assert_contains_all(&error, &["unknown release", "4444"]);
+
+    let report = success(fixture.cli()?.args(["prune", "--dry-run"]).output()?)?;
+    assert_contains_all(&report, &["abandoned-attempt"]);
+    assert!(!report.contains(&commits[2][..12]));
+    let report = success(
+        fixture
+            .cli()?
+            .args(["--dry-run", "prune", "--keep", "1"])
+            .output()?,
+    )?;
+    assert_contains_all(&report, &["abandoned-attempt", &commits[2][..12]]);
+    assert!(!report.contains(&commits[0][..12]));
+    assert!(!report.contains(&commits[1][..12]));
+
+    success(fixture.cli()?.args(["down", "--dry-run"]).output()?)?;
+    assert_eq!(tree(&fixture.xdg)?, before);
+    assert!(
+        fixture
+            .docker_calls()?
+            .lines()
+            .all(|action| action == "config")
+    );
+
+    // After a stop, the plain rollback restarts the last healthy release.
+    fs::write(
+        &state,
+        serde_json::to_vec(&json!({
+            "active": active,
+            "previous": newest,
+            "history": [newest, active, oldest],
+            "stopped": true,
+        }))?,
+    )?;
+    let report = success(fixture.cli()?.args(["rollback", "--dry-run"]).output()?)?;
+    assert_contains_all(&report, &[&commits[1], "active-web", "after a stop"]);
+    Ok(())
+}
+
+#[test]
 fn rollback_dry_run_without_a_target_does_not_create_state() -> Result<()> {
     let fixture = Fixture::new()?;
     let before = tree(&fixture.clone)?;
     failure(fixture.cli()?.args(["rollback", "--dry-run"]).output()?)?;
+    failure(fixture.cli()?.args(["down", "--dry-run"]).output()?)?;
+    success(fixture.cli()?.args(["prune", "--dry-run"]).output()?)?;
+    success(fixture.cli()?.arg("releases").output()?)?;
     assert!(!fixture.xdg.try_exists()?);
     assert_eq!(tree(&fixture.clone)?, before);
     assert!(fixture.docker_calls()?.is_empty());

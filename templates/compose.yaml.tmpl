@@ -9,4 +9,4 @@ services:
     restart: unless-stopped
     ports:
       - "${{DEPLOYKIT_BIND:-127.0.0.1}}:${{DEPLOYKIT_HOST_PORT:-{port}}}:{port}"
-{worker}{migration}{db}
+{worker}{migration}{proxy}{db}{volumes}

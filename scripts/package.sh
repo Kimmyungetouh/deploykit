@@ -2,10 +2,13 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 root=$(pwd -P)
-version=$(cat VERSION)
+# Cargo.toml is the only place where the version is written.
+version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+[[ -n "$version" ]] || { echo "Version not found in Cargo.toml" >&2; exit 1; }
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
-cp VERSION LICENSE NOTICE README.md install.sh "$tmp/"
+printf '%s\n' "$version" >"$tmp/VERSION"
+cp LICENSE NOTICE README.md README.fr.md install.sh "$tmp/"
 cp -R examples licenses "$tmp/"
 mkdir -p dist
 if [[ $# -eq 0 ]]; then
@@ -30,12 +33,13 @@ for target in "$@"; do
         aarch64-unknown-linux-musl) platform=linux_arm64 ;;
         x86_64-apple-darwin) platform=darwin_amd64 ;;
         aarch64-apple-darwin) platform=darwin_arm64 ;;
-        *) echo "Cible non prise en charge : $target" >&2; exit 2 ;;
+        *) echo "Unsupported target: $target" >&2; exit 2 ;;
     esac
     "${CARGO:-cargo}" build --locked --release --target "$target" --target-dir "$target_dir"
-    install -m 755 "$target_dir/$target/release/deploykit" "$tmp/deploykit"
+    install -m 755 "$target_dir/$target/release/depkit" "$tmp/depkit"
     archive="deploykit_${version}_${platform}.tar.gz"
-    COPYFILE_DISABLE=1 tar -C "$tmp" -czf "$tmp/$archive" deploykit VERSION LICENSE NOTICE README.md install.sh examples licenses
+    # Without --no-xattrs, macOS attributes make GNU tar warn on every extracted file.
+    COPYFILE_DISABLE=1 tar --no-xattrs -C "$tmp" -czf "$tmp/$archive" depkit VERSION LICENSE NOTICE README.md README.fr.md install.sh examples licenses
     mv "$tmp/$archive" "$root/dist/$archive"
     (cd dist && if command -v sha256sum >/dev/null; then sha256sum "$archive"; else shasum -a 256 "$archive"; fi) >"dist/$archive.sha256"
     echo "dist/$archive"

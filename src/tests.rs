@@ -2,9 +2,9 @@ use crate::{
     config::{self, Settings},
     detect,
     process::{command, run},
-    state::Project,
+    state::{Project, utc},
 };
-use anyhow::Result;
+use anyhow::{Context, Result};
 use std::{fs, os::unix::fs::symlink, path::Path};
 use tempfile::tempdir;
 
@@ -35,12 +35,40 @@ fn manifests_identify_frameworks_from_direct_dependencies() -> Result<()> {
             "# gem 'rails'\ngem 'rails-html-sanitizer'\n",
             "Ruby",
         ),
-        ("Dockerfile", "FROM scratch\n", "générique"),
+        (
+            "composer.json",
+            r#"{"require":{"php":"^8.3","laravel/framework":"^12.0"}}"#,
+            detect::LARAVEL,
+        ),
+        (
+            "composer.json",
+            r#"{"require":{"laravel/tinker":"^2.0"}}"#,
+            "PHP",
+        ),
+        (
+            "package.json",
+            r#"{"dependencies":{"next":"16.0.0","react":"19.0.0"}}"#,
+            detect::NEXT,
+        ),
+        (
+            "package.json",
+            r#"{"dependencies":{"next-themes":"1.0.0"}}"#,
+            "JavaScript / TypeScript",
+        ),
+        ("Dockerfile", "FROM scratch\n", "generic"),
     ] {
         let dir = tempdir()?;
         fs::write(dir.path().join(file), body)?;
         assert_eq!(detect::framework(dir.path()), expected);
     }
+    // The asset manifest of a Laravel application does not hide the framework.
+    let dir = tempdir()?;
+    fs::write(
+        dir.path().join("composer.json"),
+        r#"{"require":{"laravel/framework":"^12.0"}}"#,
+    )?;
+    fs::write(dir.path().join("package.json"), r#"{"devDependencies":{}}"#)?;
+    assert_eq!(detect::framework(dir.path()), detect::LARAVEL);
     Ok(())
 }
 
@@ -62,7 +90,15 @@ fn versioned_configuration_rejects_unknown_keys_and_paths_outside_clone() -> Res
     )?;
     let err = Settings::load(dir.path()).unwrap_err();
     assert!(format!("{err:#}").contains("misspelled"));
-    assert_eq!(env!("CARGO_PKG_VERSION"), include_str!("../VERSION").trim());
+    let limited = |limit| Settings {
+        compose_files: vec!["compose.yaml".into()],
+        task_timeout_seconds: limit,
+        ..Settings::default()
+    };
+    assert!(limited(None).validate().is_ok());
+    assert!(limited(Some(600)).validate().is_ok());
+    assert!(limited(Some(0)).validate().is_err());
+    assert!(!toml::to_string(&limited(None))?.contains("task_timeout_seconds"));
     Ok(())
 }
 
@@ -95,10 +131,29 @@ fn old_release_state_keeps_its_project_name_and_lock() -> Result<()> {
     let state = project.load()?;
     assert_eq!(state.active.as_ref().unwrap().commit, "abc");
     assert!(state.attempt.is_none());
+    // Both releases of the earlier CLI become the start of the history.
+    let ids: Vec<_> = state.history.iter().map(|r| r.id.as_str()).collect();
+    assert_eq!(ids, ["abc-1", "def-2"]);
+    assert_eq!(state.find("def-2")?.commit, "def");
+    // A commit prefix needs at least four hexadecimal digits.
+    assert!(state.find("def").is_err());
+    assert!(state.find("abc-2").is_err());
     project.save(&state)?;
-    assert_eq!(project.load()?.previous.unwrap().id, "def-2");
+    let saved = project.load()?;
+    assert_eq!(saved.history.len(), 2);
+    assert!(!saved.stopped);
+    assert_eq!(saved.previous.unwrap().id, "def-2");
     drop(lock);
-    let _next_lock = project.lock()?;
+    // A process spawned by a concurrent test inherits the descriptor until it
+    // executes its program, and keeps the lock held for that short time.
+    let _next_lock = (0..100)
+        .find_map(|_| {
+            project.lock().ok().or_else(|| {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                None
+            })
+        })
+        .context("lock still held after its owner released it")?;
     Ok(())
 }
 
@@ -147,4 +202,12 @@ fn git_snapshot_uses_committed_files_and_explicit_runtime_paths() -> Result<()> 
     assert!(project.runtime(&src, &cfg).is_err());
     assert!(!root.join("file").exists());
     Ok(())
+}
+
+#[test]
+fn deployment_dates_are_printed_in_utc() {
+    assert_eq!(utc(0), "1970-01-01 00:00 UTC");
+    assert_eq!(utc(951_782_399), "2000-02-28 23:59 UTC");
+    assert_eq!(utc(951_782_400), "2000-02-29 00:00 UTC");
+    assert_eq!(utc(1_796_738_580), "2026-12-08 14:03 UTC");
 }

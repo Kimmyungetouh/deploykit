@@ -1,5 +1,6 @@
 use crate::{
     config::Settings,
+    lang::{msg, tr},
     process::{git, run},
 };
 use anyhow::{Context, Result, ensure};
@@ -23,6 +24,9 @@ use tempfile::NamedTempFile;
 pub struct Release {
     pub id: String,
     pub commit: String,
+    /// Unix time of the deployment, absent for releases of earlier CLIs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<u64>,
 }
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Attempt {
@@ -37,6 +41,68 @@ pub struct State {
     pub previous: Option<Release>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub attempt: Option<Attempt>,
+    /// Healthy releases that can still be reactivated, most recent first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub history: Vec<Release>,
+    /// Set by `down` until a release is started again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stopped: bool,
+}
+
+impl State {
+    // A state written by an earlier CLI only names these two releases.
+    fn adopt_known_releases(&mut self) {
+        for known in [self.previous.clone(), self.active.clone()]
+            .into_iter()
+            .flatten()
+        {
+            if self.history.iter().all(|r| r.id != known.id) {
+                self.history.insert(0, known);
+            }
+        }
+    }
+    pub fn is_active(&self, r: &Release) -> bool {
+        self.active.as_ref().is_some_and(|a| a.id == r.id)
+    }
+    pub fn is_previous(&self, r: &Release) -> bool {
+        self.previous.as_ref().is_some_and(|p| p.id == r.id)
+    }
+    /// Resolves a release identifier or a commit prefix from the history.
+    pub fn find(&self, wanted: &str) -> Result<&Release> {
+        let by_id = self.history.iter().find(|r| r.id == wanted);
+        let prefix = wanted.to_ascii_lowercase();
+        let by_commit = || {
+            (prefix.len() >= 4 && prefix.bytes().all(|b| b.is_ascii_hexdigit()))
+                .then(|| self.history.iter().find(|r| r.commit.starts_with(&prefix)))
+                .flatten()
+        };
+        by_id.or_else(by_commit).with_context(|| {
+            msg!(
+                "unknown release: {wanted} (see depkit releases)",
+                "version inconnue : {wanted} (consulter depkit releases)"
+            )
+        })
+    }
+}
+
+/// Formats a Unix time as a UTC date and time.
+pub fn utc(seconds: u64) -> String {
+    let (days, rest) = (seconds / 86400, seconds % 86400);
+    // Civil date from a day count, with years starting in March.
+    let z = days + 719_468;
+    let era = z / 146_097;
+    let doe = z % 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + u64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02} {:02}:{:02} UTC",
+        rest / 3600,
+        rest % 3600 / 60
+    )
 }
 
 pub struct Project {
@@ -54,18 +120,22 @@ pub fn private_dir(path: &Path) -> io::Result<()> {
 }
 
 pub fn write_json(path: &Path, value: &impl Serialize) -> Result<()> {
-    let dir = path.parent().context("dossier de l’état absent")?;
+    let dir = path.parent().context(tr(
+        "the state directory is missing",
+        "dossier de l’état absent",
+    ))?;
     let mut f = NamedTempFile::new_in(dir)?;
     serde_json::to_writer_pretty(f.as_file_mut(), value)?;
     f.write_all(b"\n")?;
     f.as_file().sync_all()?;
     f.persist(path)
-        .with_context(|| format!("écriture de {}", path.display()))?;
+        .with_context(|| msg!("writing {}", "écriture de {}", path.display()))?;
     Ok(())
 }
 pub fn read_json<T: DeserializeOwned>(path: &Path) -> Result<T> {
-    let f = File::open(path).with_context(|| format!("lecture de {}", path.display()))?;
-    serde_json::from_reader(f).with_context(|| format!("lecture de {}", path.display()))
+    let reading = || msg!("reading {}", "lecture de {}", path.display());
+    let f = File::open(path).with_context(reading)?;
+    serde_json::from_reader(f).with_context(reading)
 }
 
 impl Project {
@@ -74,8 +144,17 @@ impl Project {
             .filter(|s| !s.is_empty())
             .map(PathBuf::from)
             .or_else(|| env::var_os("HOME").map(|h| Path::new(&h).join(".local/state")))
-            .context("répertoire d’état introuvable")?;
-        ensure!(base.is_absolute(), "XDG_STATE_HOME doit être absolu");
+            .context(tr(
+                "state directory not found",
+                "répertoire d’état introuvable",
+            ))?;
+        ensure!(
+            base.is_absolute(),
+            tr(
+                "XDG_STATE_HOME must be absolute",
+                "XDG_STATE_HOME doit être absolu"
+            )
+        );
         Ok(Self::under(root, env, &base))
     }
     // This exact slug and the first six SHA-256 bytes identify existing Compose
@@ -113,7 +192,12 @@ impl Project {
     }
     pub fn load(&self) -> Result<State> {
         match File::open(self.dir.join("state.json")) {
-            Ok(f) => Ok(serde_json::from_reader(f).context("lecture de state.json")?),
+            Ok(f) => {
+                let mut state: State = serde_json::from_reader(f)
+                    .context(tr("reading state.json", "lecture de state.json"))?;
+                state.adopt_known_releases();
+                Ok(state)
+            }
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(State::default()),
             Err(e) => Err(e.into()),
         }
@@ -130,8 +214,13 @@ impl Project {
             .truncate(false)
             .mode(0o600)
             .open(self.dir.join("lock"))?;
-        f.try_lock()
-            .with_context(|| format!("verrou de déploiement indisponible pour {}", self.name))?;
+        f.try_lock().with_context(|| {
+            msg!(
+                "the deployment lock of {} is held",
+                "verrou de déploiement indisponible pour {}",
+                self.name
+            )
+        })?;
         Ok(f)
     }
     pub fn snapshot(&self, commit: &str, base: &Path, dry_run: bool) -> Result<PathBuf> {
@@ -161,7 +250,10 @@ impl Project {
                 .output()?;
             ensure!(
                 filters.status.success() || filters.status.code() == Some(1),
-                "lecture des filtres Git impossible"
+                tr(
+                    "cannot read the Git filters",
+                    "lecture des filtres Git impossible"
+                )
             );
             let names = String::from_utf8(filters.stdout)?;
             let drivers: BTreeSet<_> = names
@@ -206,7 +298,8 @@ impl Project {
     }
     fn link(&self, dest: &Path, rel: &str) -> Result<()> {
         let source = self.root.join(rel);
-        fs::metadata(&source).with_context(|| format!("chemin local requis : {rel}"))?;
+        fs::metadata(&source)
+            .with_context(|| msg!("required local path: {rel}", "chemin local requis : {rel}"))?;
         let mut parent = dest.to_path_buf();
         let mut parts = rel.split('/').peekable();
         while let Some(part) = parts.next() {
@@ -217,8 +310,11 @@ impl Project {
             match fs::symlink_metadata(&parent) {
                 Ok(info) => ensure!(
                     info.is_dir(),
-                    "parent du chemin local incompatible : {}",
-                    parent.display()
+                    msg!(
+                        "the parent of the local path is not a directory: {}",
+                        "parent du chemin local incompatible : {}",
+                        parent.display()
+                    )
                 ),
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {
                     fs::DirBuilder::new().mode(0o700).create(&parent)?
@@ -227,7 +323,10 @@ impl Project {
             }
         }
         symlink(source, dest.join(rel)).with_context(|| {
-            format!("runtime_paths exige un chemin non versionné et distinct : {rel}")
+            msg!(
+                "runtime_paths requires a distinct path that is not versioned: {rel}",
+                "runtime_paths exige un chemin non versionné et distinct : {rel}"
+            )
         })
     }
 }

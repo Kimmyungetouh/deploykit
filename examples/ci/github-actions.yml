@@ -1,0 +1,43 @@
+# Deploy the pushed commit by running Deploykit on the server over SSH.
+# Copy this file to .github/workflows/deploy.yml in the application repository.
+#
+# Repository secrets:
+#   DEPLOY_HOST         server name or address
+#   DEPLOY_USER         account that owns the clone and can use Docker
+#   DEPLOY_SSH_KEY      private key accepted by that account
+#   DEPLOY_KNOWN_HOSTS  output of `ssh-keyscan <server>`, checked beforehand
+#   DEPLOY_PATH         absolute path of the clone on the server
+name: Deploy
+on:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Configure SSH
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > ~/.ssh/known_hosts
+      - name: Deploy the commit
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
+        # The clone only needs the commit objects: Deploykit deploys a
+        # revision, whatever branch the working tree is on. The server account
+        # must be able to fetch from origin, for example with a deploy key.
+        run: |
+          ssh -i ~/.ssh/deploy_key "$DEPLOY_USER@$DEPLOY_HOST" \
+            "cd '$DEPLOY_PATH' && git fetch --quiet origin && \
+             \$HOME/.local/bin/depkit --env production deploy '$GITHUB_SHA'"

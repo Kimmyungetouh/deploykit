@@ -1,6 +1,7 @@
 use crate::{
     config::Settings,
-    process::{command, output, run, text},
+    lang::{msg, say, tr},
+    process::{command, output, run, run_within, text},
     state::{Project, read_json, write_json},
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -9,7 +10,8 @@ use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Stdio},
+    time::Duration,
 };
 
 #[derive(Default, Deserialize)]
@@ -55,15 +57,30 @@ impl Plan {
         for g in &self.groups {
             let services = g.members.join(", ");
             if let Some(builder) = &g.builder {
-                println!("• Construire l’image avec {builder} pour {services}");
+                say!(
+                    "• Build the image with {builder} for {services}",
+                    "• Construire l’image avec {builder} pour {services}"
+                );
             } else {
                 let action = match g.pull {
-                    Pull::Never => "Utiliser l’image locale (pull_policy=never)",
-                    Pull::Missing => "Récupérer l’image si elle est absente localement",
-                    Pull::Always => "Toujours récupérer l’image (pull_policy=always)",
-                    Pull::Compose => "Récupérer l’image selon la politique Compose",
+                    Pull::Never => tr(
+                        "Use the local image (pull_policy=never)",
+                        "Utiliser l’image locale (pull_policy=never)",
+                    ),
+                    Pull::Missing => tr(
+                        "Pull the image if it is missing locally",
+                        "Récupérer l’image si elle est absente localement",
+                    ),
+                    Pull::Always => tr(
+                        "Always pull the image (pull_policy=always)",
+                        "Toujours récupérer l’image (pull_policy=always)",
+                    ),
+                    Pull::Compose => tr(
+                        "Pull the image according to the Compose policy",
+                        "Récupérer l’image selon la politique Compose",
+                    ),
                 };
-                println!("• {action} pour {services}");
+                say!("• {action} for {services}", "• {action} pour {services}");
             }
         }
     }
@@ -85,7 +102,10 @@ impl Model {
         };
         ensure!(
             !start.is_empty(),
-            "aucun service à démarrer : renseigner services dans deploykit.toml"
+            tr(
+                "no service to start: set services in deploykit.toml",
+                "aucun service à démarrer : renseigner services dans deploykit.toml"
+            )
         );
         let mut needed = BTreeSet::new();
         let mut dependencies = BTreeSet::new();
@@ -94,10 +114,12 @@ impl Model {
             if !needed.insert(n) {
                 continue;
             }
-            let v = self
-                .services
-                .get(n)
-                .with_context(|| format!("service absent du Compose : {n}"))?;
+            let v = self.services.get(n).with_context(|| {
+                msg!(
+                    "service missing from the Compose file: {n}",
+                    "service absent du Compose : {n}"
+                )
+            })?;
             match &v.depends_on {
                 Value::Object(deps) => {
                     for (dep, options) in deps {
@@ -111,19 +133,28 @@ impl Model {
                 }
                 Value::Array(deps) => {
                     for dep in deps {
-                        let dep = dep.as_str().context("nom de dépendance Compose invalide")?;
+                        let dep = dep.as_str().context(tr(
+                            "invalid Compose dependency name",
+                            "nom de dépendance Compose invalide",
+                        ))?;
                         todo.push(dep);
                         dependencies.insert(dep.to_owned());
                     }
                 }
                 Value::Null => (),
-                _ => bail!("dépendances Compose invalides pour {n}"),
+                _ => bail!(msg!(
+                    "invalid Compose dependencies for {n}",
+                    "dépendances Compose invalides pour {n}"
+                )),
             }
         }
         for n in s.backup.first().into_iter().chain(s.migrate.first()) {
             ensure!(
                 self.services.contains_key(n),
-                "service ponctuel absent du Compose : {n}"
+                msg!(
+                    "one-off service missing from the Compose file: {n}",
+                    "service ponctuel absent du Compose : {n}"
+                )
             );
             needed.insert(n);
         }
@@ -142,7 +173,10 @@ impl Model {
         for n in names {
             let v = &self.services[n];
             let key = if v.image.is_empty() {
-                ensure!(v.build.is_some(), "{n} : aucune image ni build");
+                ensure!(
+                    v.build.is_some(),
+                    msg!("{n}: no image and no build", "{n} : aucune image ni build")
+                );
                 format!("@{n}")
             } else {
                 v.image.clone()
@@ -171,7 +205,10 @@ impl Model {
                 if let Some(other) = &group.builder {
                     ensure!(
                         svc.build == self.services[other].build,
-                        "les builds de {n} et {other} diffèrent pour une même image"
+                        msg!(
+                            "the builds of {n} and {other} differ for the same image",
+                            "les builds de {n} et {other} diffèrent pour une même image"
+                        )
                     );
                 } else {
                     group.builder = Some(n.clone());
@@ -232,18 +269,32 @@ impl<'a> Compose<'a> {
         }
         let m: Model = if dry_run {
             // Compose diagnostics can quote interpolated settings and invalid .env lines.
-            let result = cmd.output().context("exécution de docker compose config")?;
+            let result = cmd.output().context(tr(
+                "running docker compose config",
+                "exécution de docker compose config",
+            ))?;
             ensure!(
                 result.status.success(),
-                "docker compose config a échoué ({})",
-                result.status
+                msg!(
+                    "docker compose config failed ({})",
+                    "docker compose config a échoué ({})",
+                    result.status
+                )
             );
-            serde_json::from_slice(&result.stdout)
-                .map_err(|_| anyhow::anyhow!("modèle Compose invalide"))?
+            serde_json::from_slice(&result.stdout).map_err(|_| {
+                anyhow::anyhow!(tr("invalid Compose model", "modèle Compose invalide"))
+            })?
         } else {
-            serde_json::from_slice(&output(&mut cmd)?).context("modèle Compose")?
+            serde_json::from_slice(&output(&mut cmd)?)
+                .context(tr("Compose model", "modèle Compose"))?
         };
-        ensure!(!m.services.is_empty(), "Compose ne déclare aucun service");
+        ensure!(
+            !m.services.is_empty(),
+            tr(
+                "the Compose file declares no service",
+                "Compose ne déclare aucun service"
+            )
+        );
         Ok(m)
     }
 
@@ -276,7 +327,7 @@ impl<'a> Compose<'a> {
                 .arg(file)
                 .arg("build")
                 .args(builders))
-            .context("construction")?;
+            .context(tr("build", "construction"))?;
         }
         let mut pins = BTreeMap::new();
         for (g, tag) in plan.groups.iter().zip(tags) {
@@ -290,7 +341,8 @@ impl<'a> Compose<'a> {
                     if matches!(g.pull, Pull::Missing) {
                         pull.args(["--policy", "missing"]);
                     }
-                    run(pull.arg(name)).with_context(|| format!("récupération de {}", g.source))?;
+                    run(pull.arg(name))
+                        .with_context(|| msg!("pulling {}", "récupération de {}", g.source))?;
                 }
                 let digest = image_id(self.dir, &g.source)?;
                 run(command(self.dir, "docker").args(["image", "tag", &digest, &tag]))?;
@@ -322,24 +374,70 @@ impl<'a> Compose<'a> {
         }
         run(c.args(services))
     }
-    pub fn hook(&self, args: &[String]) -> Result<()> {
-        run(self
-            .cmd(false)
-            .args(["run", "--rm", "--no-deps", "-T", "--pull", "never"])
-            .args(args))
+    pub fn hook(&self, slug: &str, args: &[String]) -> Result<()> {
+        let mut c = self.cmd(false);
+        c.args(["run", "--rm", "--no-deps", "-T", "--pull", "never"]);
+        let Some(limit) = self.cfg.task_timeout_seconds else {
+            return run(c.args(args));
+        };
+        // A known container name lets the timeout end the task on the engine.
+        let name = format!("{}-{slug}-{}", self.project.name, std::process::id());
+        c.args(["--name", &name]).args(args);
+        let stop = || {
+            let _ = command(self.dir, "docker")
+                .args(["rm", "-f", &name])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        };
+        ensure!(
+            run_within(&mut c, Duration::from_secs(limit.into()), stop)?,
+            msg!(
+                "time limit of {limit} s exceeded (task_timeout_seconds)",
+                "délai de {limit} s dépassé (task_timeout_seconds)"
+            )
+        );
+        Ok(())
+    }
+    /// Local references `deploykit/<project>:<release>-<n>` and their release.
+    pub fn release_tags(project: &Project) -> Result<Vec<(String, String)>> {
+        let repository = format!("deploykit/{}", project.name);
+        let listed = text(command(&project.root, "docker").args([
+            "image",
+            "ls",
+            "--filter",
+            &format!("reference={repository}:*"),
+            "--format",
+            "{{.Repository}}:{{.Tag}}",
+        ]))?;
+        Ok(listed
+            .lines()
+            .filter_map(|reference| {
+                let tag = reference.strip_prefix(&repository)?.strip_prefix(':')?;
+                let (release, index) = tag.rsplit_once('-')?;
+                (!index.is_empty() && index.bytes().all(|b| b.is_ascii_digit()))
+                    .then(|| (reference.to_owned(), release.to_owned()))
+            })
+            .collect())
     }
 }
 fn image_id(dir: &Path, image: &str) -> Result<String> {
     text(command(dir, "docker").args(["image", "inspect", "--format", "{{.Id}}", image]))
-        .with_context(|| format!("image locale {image}"))
+        .with_context(|| msg!("local image {image}", "image locale {image}"))
 }
 pub fn read_pins(dir: &Path) -> Result<BTreeMap<String, String>> {
     let pins: BTreeMap<String, String> = read_json(&dir.join("pins.json"))?;
-    ensure!(!pins.is_empty(), "aucune image enregistrée");
+    ensure!(
+        !pins.is_empty(),
+        tr("no image recorded", "aucune image enregistrée")
+    );
     ensure!(
         pins.iter()
             .all(|(tag, digest)| !tag.is_empty() && !digest.is_empty()),
-        "référence d’image enregistrée invalide"
+        tr(
+            "invalid recorded image reference",
+            "référence d’image enregistrée invalide"
+        )
     );
     Ok(pins)
 }
@@ -348,7 +446,10 @@ pub fn verify_pins(dir: &Path, pins: &BTreeMap<String, String>) -> Result<()> {
     for (tag, digest) in pins {
         ensure!(
             image_id(dir, tag)? == *digest,
-            "image précédente modifiée : {tag}"
+            msg!(
+                "the recorded image has changed: {tag}",
+                "image précédente modifiée : {tag}"
+            )
         );
     }
     Ok(())

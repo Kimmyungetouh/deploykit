@@ -1,89 +1,125 @@
 # Deploykit
 
-Deploykit est un CLI écrit en Rust qui déploie une révision Git sur un serveur Docker Compose. Son assistant adopte les fichiers Compose d’un projet ou en génère un à partir d’un Dockerfile ou d’une image. Le même binaire permet ensuite de déployer depuis un terminal ou une CI et de réactiver une version précédente.
+[Version française](README.fr.md)
 
-## Installer
+Deploykit is a CLI written in Rust that deploys a Git revision to a Docker Compose server. Its wizard adopts the Compose files of a project or generates one from a Dockerfile or an image. The same binary then deploys from a terminal or a CI system and reactivates an earlier release.
 
-Le serveur doit avoir Git, un moteur Docker accessible à l’utilisateur courant et un plugin Docker Compose récent avec `up --wait` et `config --no-env-resolution`. Les binaires fonctionnent sur Linux et macOS, en AMD64 et ARM64. Les modèles de génération sont embarqués.
+The CLI prints its messages and its help in English. Set `DEPLOYKIT_LANG=fr` to get them in French.
 
-Depuis l’archive de sa plateforme, vérifier la somme SHA-256 fournie avec l’archive, l’extraire et utiliser le programme d’installation.
+## Install
+
+The server needs Git, a Docker engine that the current user can reach, and a recent Docker Compose plugin with `up --wait` and `config --no-env-resolution`. The binaries run on Linux and macOS, on AMD64 and ARM64. The generation templates are embedded.
+
+One command installs the latest release:
 
 ```sh
-# Exemple pour un serveur Linux x86-64
-sha256sum -c deploykit_0.3.0_linux_amd64.tar.gz.sha256
-mkdir -p deploykit-release
-tar -xzf deploykit_0.3.0_linux_amd64.tar.gz -C deploykit-release
-./deploykit-release/install.sh
-"$HOME/.local/bin/deploykit" --version
+curl -fsSL https://raw.githubusercontent.com/Kimmyungetouh/deploykit/main/install.sh | sh
 ```
 
-Ajouter `$HOME/.local/bin` au `PATH` pour utiliser la commande `deploykit`. L’option `./install.sh --bin-dir ./bin` installe une copie à l’endroit choisi. Depuis les sources, l’installateur utilise une archive locale de `dist/` ou compile le projet avec Cargo et Rust 1.89 ou ultérieur. On peut aussi utiliser `cargo install --locked --path .` ou produire `bin/deploykit` avec `make build`.
+The script detects the system and the architecture, downloads the matching archive from the [releases page](https://github.com/Kimmyungetouh/deploykit/releases), verifies its SHA-256 checksum and installs the `depkit` command in `~/.local/bin`. It then says whether this directory is missing from `PATH` and whether Git, Docker or the Compose plugin is missing. It does not install them. Options go after `sh -s --`:
 
-## Essayer avec un projet indépendant
+```sh
+curl -fsSL https://raw.githubusercontent.com/Kimmyungetouh/deploykit/main/install.sh | sh -s -- --version 0.4.0 --bin-dir /usr/local/bin
+```
 
-Depuis le répertoire du kit ou celui de l’archive décompressée, copier la petite application HTTP dans un nouveau répertoire.
+`--version` picks a release instead of the latest one, and `--bin-dir` picks the directory that receives the command. Running the same command again upgrades the installation.
+
+Each `vX.Y.Z` tag publishes the archives and their checksums. To install without piping a script into a shell, download the archive of your platform, verify it, extract it and run the installer it contains.
+
+```sh
+# Example for a Linux x86-64 server
+version=0.4.0
+base="https://github.com/Kimmyungetouh/deploykit/releases/download/v$version"
+curl -fsSLO "$base/deploykit_${version}_linux_amd64.tar.gz"
+curl -fsSLO "$base/deploykit_${version}_linux_amd64.tar.gz.sha256"
+sha256sum -c "deploykit_${version}_linux_amd64.tar.gz.sha256"
+mkdir -p deploykit-release
+tar -xzf "deploykit_${version}_linux_amd64.tar.gz" -C deploykit-release
+./deploykit-release/install.sh
+"$HOME/.local/bin/depkit" --version
+```
+
+From a clone of the sources, `./install.sh` uses a local archive of `dist/` or compiles the project with Cargo and Rust 1.89 or later. You can also use `cargo install --locked --path .` or produce `bin/depkit` with `make build`.
+
+## Try it with a standalone project
+
+From the directory of the kit or of the extracted archive, copy the small HTTP application to a new directory.
 
 ```sh
 demo=$(mktemp -d)
 cp examples/hello/Dockerfile examples/hello/index.html "$demo/"
 cd "$demo"
 git init
-deploykit init --yes
-deploykit check
+depkit init --yes
+depkit check
 git add Dockerfile index.html compose.yaml deploykit.toml .env.example .gitignore .dockerignore
-git commit -m "Premier site"
-deploykit deploy --env demo
+git commit -m "First site"
+depkit deploy --env demo
 curl -fsS http://127.0.0.1:8080/
 ```
 
-Après avoir modifié et commité `index.html`, lancer `deploykit deploy --env demo` puis `deploykit rollback --env demo`. `DEPLOYKIT_HOST_PORT` permet de choisir un autre port sur l’hôte. Garder ce réglage dans le `.env` local du clone pour les commandes suivantes.
+After you change and commit `index.html`, run `depkit deploy --env demo` then `depkit rollback --env demo`. `DEPLOYKIT_HOST_PORT` selects another port on the host. Keep this setting in the local `.env` of the clone for the next commands.
 
-## Initialiser un projet
+## Initialize a project
 
-Dans le dépôt de l’application, `deploykit init` ouvre l’assistant. Il repère les fichiers Compose à la racine et dans `deploy/`. Pour chaque contexte de construction, il cherche les manifestes de langage et les dépendances de Django, Loco, Phoenix ou Ruby on Rails. La proposition indique les services découverts. Un projet avec un seul Dockerfile peut générer un service web, un worker, une tâche de migration et, si demandé, un PostgreSQL avec volume et contrôle de santé. En l’absence de Dockerfile, fournir l’image à exécuter.
+In the repository of the application, `depkit init` opens the wizard. It finds the Compose files at the root and in `deploy/`. For each build context, it looks for language manifests and for the dependencies of Django, Loco, Phoenix, Ruby on Rails, Laravel or Next.js. The proposal lists the services it found. A project with a single Dockerfile can generate a web service, a worker, a migration task and, on request, a PostgreSQL service with a volume and a health check as well as an HTTPS proxy. Without a Dockerfile, give the image to run.
 
-Les fichiers générés sont présentés avant écriture. Un Compose existant reste éditable avec les outils habituels. Pour une installation reproductible en CI, fournir les réponses à `init --yes`.
+The generated files are shown before they are written. An existing Compose file remains editable with the usual tools. For a reproducible setup in CI, give the answers to `init --yes`.
 
 ```sh
-deploykit init --yes --image nginx:stable --port 80
+depkit init --yes --image nginx:stable --port 80
 ```
 
-Pour une application dont le Dockerfile définit le processus web et dont l’image fournit les commandes `bin/worker` et `bin/migrate`, l’équivalent avec tâches est disponible.
+For an application whose Dockerfile defines the web process and whose image provides the `bin/worker` and `bin/migrate` commands, the equivalent with tasks is available.
 
 ```sh
-deploykit init --yes --dockerfile Dockerfile --port 8000 \
+depkit init --yes --dockerfile Dockerfile --port 8000 \
   --worker-command '["bin/worker"]' --migration-command '["bin/migrate"]' --postgres
 ```
 
-Les commandes sont des tableaux d’arguments Docker. `.env.example` décrit les entrées locales. Pour PostgreSQL, définir `POSTGRES_PASSWORD` dans `.env` avant `check`. Les conteneurs applicatifs reçoivent les variables `PGHOST`, `PGUSER`, `PGDATABASE` et `PGPASSWORD`. Si le framework lit une URL, la renseigner aussi dans son environnement. La publication du port web utilise l’interface de bouclage par défaut.
+The commands are arrays of Docker arguments. `.env.example` describes the local entries. For PostgreSQL, set `POSTGRES_PASSWORD` in `.env` before `check`. The application containers receive the `PGHOST`, `PGUSER`, `PGDATABASE` and `PGPASSWORD` variables. If the framework reads a URL, set it in its environment too. The web port is published on the loopback interface by default.
 
-### Phoenix et Ruby on Rails
+### Phoenix and Ruby on Rails
 
-Deploykit reconnaît Phoenix par la dépendance `:phoenix` de `mix.exs` et Rails par la gem `rails` de `Gemfile`. Pour un nouveau Compose, le port interne suit `--port`, puis le premier port TCP déclaré par `EXPOSE`, puis le défaut du framework (4000 pour Phoenix et 3000 pour Rails). La commande web provient du Dockerfile ou de l’image.
+Deploykit recognizes Phoenix by the `:phoenix` dependency of `mix.exs` and Rails by the `rails` gem of `Gemfile`. For a new Compose file, the internal port follows `--port`, then the first TCP port declared by `EXPOSE`, then the default of the framework (4000 for Phoenix and 3000 for Rails). The web command comes from the Dockerfile or the image.
 
-Pour une release Phoenix avec Ecto, `mix phx.gen.release --docker` fournit un Dockerfile et un script de migration. Si l’image contient ce script dans son répertoire de travail, déclare-le comme tâche ponctuelle. Renseigne dans `.env` les variables attendues par `config/runtime.exs`, généralement `SECRET_KEY_BASE`, `PHX_HOST` et `DATABASE_URL` pour une application avec PostgreSQL. [Documentation Phoenix](https://phoenix.hexdocs.pm/releases.html)
+For a Phoenix release with Ecto, `mix phx.gen.release --docker` provides a Dockerfile and a migration script. If the image contains this script in its working directory, declare it as a one-off task. Set in `.env` the variables that `config/runtime.exs` expects, usually `SECRET_KEY_BASE`, `PHX_HOST` and `DATABASE_URL` for an application with PostgreSQL. [Phoenix documentation](https://phoenix.hexdocs.pm/releases.html)
 
 ```sh
-deploykit init --yes --postgres --migration-command '["bin/migrate"]'
+depkit init --yes --postgres --migration-command '["bin/migrate"]'
 ```
 
-Pour Rails, `deploykit init --yes` peut reprendre le Dockerfile de production généré par Rails. Les Dockerfiles récents peuvent déclarer le port 80 et préparer la base dans leur script d’entrée. Si ton image prévoit une préparation séparée et fournit `bin/rails`, utilise `--migration-command '["bin/rails","db:prepare"]'`. Renseigne dans `.env` les variables attendues par ton application, par exemple `RAILS_MASTER_KEY` si elle utilise les identifiants chiffrés. Avec SQLite, monte un volume persistant sur le dossier de base indiqué par `config/database.yml`. [Guide Rails](https://guides.rubyonrails.org/getting_started.html)
+For Rails, `depkit init --yes` can reuse the production Dockerfile that Rails generates. Recent Dockerfiles can declare port 80 and prepare the database in their entrypoint script. If your image expects a separate preparation and provides `bin/rails`, use `--migration-command '["bin/rails","db:prepare"]'`. Set in `.env` the variables your application expects, for example `RAILS_MASTER_KEY` if it uses encrypted credentials. With SQLite, mount a persistent volume on the database directory named in `config/database.yml`. [Rails guide](https://guides.rubyonrails.org/getting_started.html)
 
-Si Deploykit crée le service PostgreSQL, utilise le nom d’hôte `db` dans `DATABASE_URL` et fais correspondre les identifiants aux valeurs `POSTGRES_*` de `.env`. Déclare une migration et un worker uniquement si l’image fournit les commandes correspondantes.
+If Deploykit creates the PostgreSQL service, use the `db` host name in `DATABASE_URL` and match the credentials with the `POSTGRES_*` values of `.env`. Declare a migration and a worker only if the image provides the matching commands.
 
-### Adopter un Compose existant
+### Laravel and Next.js
+
+Deploykit recognizes Laravel by the `laravel/framework` package of `composer.json` and Next.js by the `next` dependency of `package.json`. Without `--port` or `EXPOSE`, the internal port is 8000 for Laravel and 3000 for Next.js. For Laravel, the usual migration is declared with `--migration-command '["php","artisan","migrate","--force"]'`. Set in `.env` the variables that `config/*.php` reads, for example `APP_KEY`, `APP_URL` and the `DB_*` variables. The `.env` file at the root is used for Compose interpolation and its values are passed to the containers as environment variables.
+
+### Serve a domain over HTTPS
+
+`--domain` adds a [Caddy](https://caddyserver.com/) proxy to the generated Compose file. Caddy obtains and renews the certificate of the domain, then forwards the requests to the web service.
 
 ```sh
-deploykit init --yes --compose deploy/compose.yaml \
+depkit init --yes --domain app.example.com
+```
+
+The domain name must point to the server, and ports 80 and 443 must be reachable from the Internet. The certificates are kept in the `caddy_data` volume. `DEPLOYKIT_DOMAIN`, `DEPLOYKIT_HTTP_PORT` and `DEPLOYKIT_HTTPS_PORT` change the domain and the published ports in the `.env` of each environment. With `localhost`, Caddy uses a certificate from its local authority. Only one proxy can hold ports 80 and 443 of a host: for several environments on the same server, assign other ports or share a proxy managed outside Deploykit.
+
+### Adopt an existing Compose file
+
+```sh
+depkit init --yes --compose deploy/compose.yaml \
   --env-file deploy/.env --runtime-path deploy/app.env \
   --build-service web --dockerfile deploy/Dockerfile --migrate-service migrate
 ```
 
-Cet exemple correspond à un projet dont le service `web` référence une image construite jusqu’ici par un script externe. `--build-service` ajoute un fichier de surcharge de construction séparé. Son contexte est la racine du dépôt. Les services qui référencent la même image utilisent la même construction. Pour une image fournie par un registre, il suffit de conserver la référence existante.
+This example matches a project whose `web` service references an image that an external script built until now. `--build-service` adds a separate build override file. Its context is the root of the repository. The services that reference the same image use the same build. For an image provided by a registry, keep the existing reference.
 
-Répéter `--compose` pour un second fichier, par exemple une surcharge réseau Linux. Les chemins dans ces fichiers suivent les règles de Compose, relativement au premier fichier. Les chemins de `deploykit.toml` sont relatifs à la racine Git.
+Repeat `--compose` for a second file, for example a Linux network override. The paths in these files follow the Compose rules, relative to the first file. The paths of `deploykit.toml` are relative to the Git root.
 
-### Configurer le cycle de déploiement
+### Configure the deployment cycle
 
 ```toml
 version = 1
@@ -95,62 +131,88 @@ prepare = ["db"]
 backup = ["backup"]
 migrate = ["web", "bin/app", "db", "migrate"]
 wait_seconds = 180
+task_timeout_seconds = 900
 ```
 
-Cet exemple suppose que `web`, `worker`, `db` et `backup` figurent dans le Compose du projet. Les sections `prepare`, `backup` et `migrate` sont facultatives. Les tableaux de tâches nomment d’abord le service à exécuter, puis les arguments éventuels qui remplacent sa commande. La tâche de sauvegarde décide quelles données exporter et écrit dans un emplacement persistant.
+This example assumes that `web`, `worker`, `db` and `backup` are in the Compose file of the project. The `prepare`, `backup` and `migrate` sections are optional. The task arrays name the service to run first, then the optional arguments that replace its command. The backup task decides which data to export and writes to a persistent location.
 
-`services` sélectionne les services à démarrer. Par défaut, Deploykit choisit les services hors profils et écarte les tâches dédiées de sauvegarde et de migration. Les dépendances Compose de ces services sont incluses. `prepare` permet de démarrer par exemple une base nécessaire à une première migration. Les tâches ponctuelles s’exécutent avec `run --rm --no-deps`.
+`services` selects the services to start. By default, Deploykit chooses the services without profiles and leaves out the dedicated backup and migration tasks. The Compose dependencies of these services are included. `prepare` starts, for example, a database that a first migration needs. One-off tasks run with `run --rm --no-deps`.
 
-`env_files` fournit les fichiers d’interpolation de Compose. `runtime_paths` relie à chaque version des fichiers ou dossiers non versionnés du clone, par exemple un secret monté dans un conteneur ou un répertoire de sauvegarde. Créer ces chemins sur le serveur avant le déploiement. Le `.env` de la racine est aussi disponible lorsqu’il existe. Garder les fichiers privés dans le `.gitignore` et hors du contexte de build via le `.dockerignore`. Pour les données persistantes, privilégier un volume nommé ou un dossier hôte explicitement partagé entre versions.
+`wait_seconds` limits the wait for the health checks. `task_timeout_seconds` limits the duration of each backup or migration task, between 1 and 86400 seconds. When the limit is reached, the container of the task is removed and the deployment fails at this step. Without this key, the tasks have no time limit. A configuration that contains this key requires Deploykit 0.4.0 or later.
 
-## Exploiter un environnement
+`env_files` gives the interpolation files of Compose. `runtime_paths` links unversioned files or directories of the clone into each release, for example a secret mounted in a container or a backup directory. Create these paths on the server before the deployment. The `.env` file at the root is also available when it exists. Keep private files in `.gitignore` and out of the build context with `.dockerignore`. For persistent data, prefer a named volume or a host directory that the releases share explicitly.
 
-Lancer `deploykit` dans un terminal ouvre le menu. Les commandes directes s’exécutent aussi sans interaction.
+## Operate an environment
 
-| Commande | Effet |
+Running `depkit` in a terminal opens the menu. The direct commands also run without interaction.
+
+| Command | Effect |
 | --- | --- |
-| `deploykit check` | Valide la configuration du dossier de travail et les noms des services. |
-| `deploykit deploy [révision]` | Construit ou récupère les images d’une révision Git locale puis démarre la version. La valeur par défaut est `HEAD`. |
-| `deploykit status` | Affiche le projet Compose, la dernière version saine, la précédente, la tentative en cours ou interrompue et les conteneurs présents. |
-| `deploykit logs [-f] [service]` | Affiche les derniers journaux. `-f` suit les nouvelles entrées. |
-| `deploykit rollback` | Rétablit la version applicative précédente, ou la dernière version saine après une tentative inaboutie. |
+| `depkit check` | Validates the configuration of the working directory and the service names. |
+| `depkit deploy [revision]` | Builds or pulls the images of a local Git revision, then starts the release. The default is `HEAD`. |
+| `depkit status` | Shows the Compose project, the last healthy release, the previous one, the current or interrupted attempt and the containers. |
+| `depkit logs [-f] [service]` | Shows the latest logs. `-f` follows new entries. |
+| `depkit releases` | Lists the recorded healthy releases, most recent first, with their deployment date. |
+| `depkit rollback [release]` | Restores the previous application release, or the last healthy release after a failed attempt or a stop. With an argument, reactivates the named release. |
+| `depkit prune [--keep N]` | Deletes the directories and the images of the releases beyond the N most recent ones, 5 by default. |
+| `depkit down` | Stops the environment and removes its containers and networks. The volumes, the images and the releases remain. |
 
-Utiliser `--env preprod` ou `DEPLOYKIT_ENV=preprod` pour choisir l’environnement. Le défaut est `local`. Un clone par environnement permet d’attribuer à chacun ses secrets, ses ports et sa base. Le nom du projet Compose dépend du chemin du clone et du nom d’environnement. Une pile déjà en production sous un autre nom demande une bascule explicite, notamment pour les volumes, le proxy et les ports. Pour une branche distante, récupérer la révision avec Git avant de la déployer.
+Use `--env preprod` or `DEPLOYKIT_ENV=preprod` to choose the environment. The default is `local`. One clone per environment gives each its own secrets, ports and database. The name of the Compose project depends on the path of the clone and on the environment name. A stack that already runs in production under another name needs an explicit switch, in particular for the volumes, the proxy and the ports. For a remote branch, fetch the revision with Git before you deploy it.
 
-### Simuler une opération
+### Return to a release, prune, stop
 
-L’option `--dry-run` s’utilise avant ou après la sous-commande. Dans un terminal, `deploykit --dry-run` ouvre le menu en mode simulation pour le déploiement, le retour arrière et l’initialisation proposée quand la configuration est absente.
+`depkit releases` shows the identifier, the commit and the date of each release. `depkit rollback <release>` accepts this identifier or the beginning of the commit, with at least four characters. If several releases share this commit, the most recent one is chosen. The replaced release becomes the previous release.
+
+`depkit prune --keep N` keeps the N most recent releases as well as the active release, the previous one and the target of an attempt that is not validated. It deletes the other release directories, including those of failed attempts, and the matching image references. An image that a container still uses is reported and kept. A deleted release cannot be reactivated.
+
+`depkit down` stops the environment without touching the volumes. Afterwards, `depkit rollback` restarts the last healthy release and `depkit deploy` starts a revision. After the failure of a very first deployment, `down` removes the containers of the attempt.
+
+### Deploy from CI
+
+Deploykit runs on the server. A CI job connects to it over SSH, fetches the commits and deploys the one it has just validated.
 
 ```sh
-deploykit deploy --dry-run
-deploykit deploy --dry-run ma-branche
-deploykit --env preprod rollback --dry-run
-deploykit init --dry-run
+ssh deploy@server "cd /srv/app && git fetch --quiet origin && depkit --env production deploy $GITHUB_SHA"
 ```
 
-`deploy --dry-run [révision]` prépare une copie temporaire du commit Git choisi, `HEAD` par défaut, et utilise les chemins locaux déclarés pour valider le modèle Compose et afficher les étapes prévues. `rollback --dry-run` consulte l’état de l’environnement en lecture seule pour sélectionner la version précédente ou la dernière version saine après une tentative inaboutie, puis vérifie les fichiers enregistrés de cette version. Le plugin Compose charge le modèle cible pour ces deux opérations. La préparation des images, leur vérification auprès du moteur Docker, le lancement des tâches et les contrôles de santé des conteneurs ont lieu lors de l’exécution réelle.
+`examples/ci/github-actions.yml` contains a complete GitHub Actions workflow with the SSH key and the verification of the server fingerprint. The account used on the server must be able to read the remote repository, for example with a deploy key.
 
-Le déploiement simulé lit les blobs versionnés sans exécuter les filtres de checkout de Git. Les fichiers de configuration doivent être exploitables tels que versionnés. Les autres fichiers gérés par Git LFS peuvent rester sous forme de pointeurs pendant la simulation.
+### Simulate an operation
 
-`init --dry-run` vérifie les collisions et affiche les noms des fichiers proposés. Le plugin Compose est utilisé pour examiner un Compose existant. En terminal, l’assistant pose les questions de configuration sauf avec `--yes`, puis termine après l’aperçu. Sans terminal, il applique les choix fournis et les valeurs par défaut de `--yes`. Si plusieurs fichiers Compose sont détectés, préciser `--compose`. Sans Compose ni Dockerfile, fournir `--image`.
+The `--dry-run` option goes before or after the subcommand. In a terminal, `depkit --dry-run` opens the menu in simulation mode for the deployment, the rollback, the pruning, the stop and the initialization that is offered when the configuration is missing.
 
-Avec `--dry-run`, `check`, `status` et `logs` effectuent leur consultation habituelle, y compris le suivi avec `logs -f`.
+```sh
+depkit deploy --dry-run
+depkit deploy --dry-run my-branch
+depkit --env preprod rollback --dry-run
+depkit init --dry-run
+```
 
-## Versions, échecs et données
+`deploy --dry-run [revision]` prepares a temporary copy of the chosen Git commit, `HEAD` by default, and uses the declared local paths to validate the Compose model and to show the planned steps. `rollback --dry-run` reads the state of the environment without writing to select the requested release, the previous release, or the last healthy release after a failed attempt or a stop, then checks the recorded files of this release. The Compose plugin loads the target model for these two operations. The preparation of the images, their verification with the Docker engine, the tasks and the health checks of the containers happen during the real run.
 
-Chaque déploiement conserve une copie des fichiers suivis au commit demandé. Les images concernées, y compris celles partagées entre plusieurs services, reçoivent des tags locaux propres à la tentative. Le kit mémorise aussi leurs identifiants Docker. Les étapes s’enchaînent dans cet ordre.
+The simulated deployment reads the versioned blobs without running the checkout filters of Git. The configuration files must be usable as they are versioned. The other files managed by Git LFS can remain pointers during the simulation.
 
-1. Valider le modèle Compose de la révision et préparer ses images.
-2. Démarrer les dépendances indiquées dans `prepare` et attendre leur démarrage.
-3. Exécuter la sauvegarde puis la migration si elles sont configurées.
-4. Démarrer les services et attendre `docker compose up --wait`.
-5. Enregistrer la version comme active après la réussite de cette attente.
+`init --dry-run` checks for collisions and shows the names of the proposed files. The Compose plugin is used to examine an existing Compose file. In a terminal, the wizard asks the configuration questions unless `--yes` is given, then ends after the preview. Without a terminal, it applies the given choices and the defaults of `--yes`. If several Compose files are detected, give `--compose`. Without a Compose file or a Dockerfile, give `--image`.
 
-Ajouter un `HEALTHCHECK` à l’image ou un `healthcheck` au service pour vérifier que l’application répond effectivement. Pour un service dépourvu de sonde, Compose vérifie qu’il tourne. Lors d’une bascule partielle, `status` conserve la dernière version saine et indique l’étape tentée. Après un échec, `rollback` réapplique les images et le Compose de cette version. Les migrations restent appliquées et les secrets locaux gardent leurs valeurs courantes. Une restauration de données relève de la procédure du projet.
+`prune --dry-run` lists the releases that would be deleted and `down --dry-run` describes the stop. These two simulations read the recorded state without querying the Docker engine.
 
-Les versions et le verrou de déploiement résident dans `$XDG_STATE_HOME/deploykit`, par défaut `~/.local/state/deploykit`. Utiliser le même compte et le même moteur Docker pour chaque opération sur un environnement. Les images et les répertoires des versions sont conservés sur l’hôte. Tenir compte de leur occupation disque et préserver au minimum les versions active et précédente. Deploykit cible un hôte et une plateforme d’image par environnement. Les sources construites doivent être disponibles dans l’arbre Git du projet, y compris les dépendances de build nécessaires. Les sous-modules Git demandent une préparation spécifique en amont.
+With `--dry-run`, `check`, `status`, `releases` and `logs` perform their usual read, including the follow mode of `logs -f`.
 
-## Vérifier et distribuer
+## Releases, failures and data
+
+Each deployment keeps a copy of the tracked files at the requested commit. The images involved, including those shared by several services, receive local tags that belong to the attempt. The kit also records their Docker identifiers. The steps follow this order.
+
+1. Validate the Compose model of the revision and prepare its images.
+2. Start the dependencies listed in `prepare` and wait for them.
+3. Run the backup, then the migration, if they are configured.
+4. Start the services and wait for `docker compose up --wait`.
+5. Record the release as active once this wait succeeds.
+
+Add a `HEALTHCHECK` to the image or a `healthcheck` to the service to verify that the application really answers. For a service without a probe, Compose checks that it runs. During a partial switch, `status` keeps the last healthy release and shows the attempted step. After a failure, `rollback` applies the images and the Compose file of that release again. The migrations stay applied and the local secrets keep their current values. Restoring data belongs to the procedure of the project.
+
+The releases and the deployment lock live in `$XDG_STATE_HOME/deploykit`, `~/.local/state/deploykit` by default. Use the same account and the same Docker engine for every operation on an environment. The images and the release directories stay on the host until `depkit prune`, which always preserves the active and previous releases. Run this cleanup regularly, for example after each successful deployment. Deploykit targets one host and one image platform per environment. The sources to build must be in the Git tree of the project, including the build dependencies. Git submodules need a specific preparation beforehand.
+
+## Verify and distribute
 
 ```sh
 make test
@@ -158,8 +220,10 @@ make smoke
 make dist
 ```
 
-`make smoke` utilise un moteur Docker local pour tester deux commits, le service HTTP, les journaux, le rollback et la reprise après un échec de migration ou de santé. Le test utilise son propre clone et son propre projet Compose. Pour tester une mise à niveau, passer l’ancien binaire en second argument à `./tests/smoke.sh ./bin/deploykit`.
+`make smoke` uses a local Docker engine to test two commits, the HTTP service, the logs, the rollback, the recovery after a migration or health failure, the history, the stop, the pruning, the task time limit and the HTTPS proxy. The test uses its own clone and its own Compose project. To test an upgrade, pass the old binary as the second argument of `./tests/smoke.sh ./bin/depkit`.
 
-Sur macOS, `make dist` produit les quatre archives Linux et macOS avec leurs sommes SHA-256 dans `dist/`. Sur Linux, il produit les deux archives Linux. Installer les bibliothèques standard des cibles voulues avec `rustup target add`. Les cibles Linux sont `x86_64-unknown-linux-musl` et `aarch64-unknown-linux-musl`. Les cibles macOS sont `x86_64-apple-darwin` et `aarch64-apple-darwin` et utilisent le SDK des outils de développement Apple. Pour construire une seule archive, par exemple, lancer `./scripts/package.sh aarch64-unknown-linux-musl`.
+On macOS, `make dist` produces the four Linux and macOS archives with their SHA-256 checksums in `dist/`. On Linux, it produces the two Linux archives. Install the standard libraries of the targets you want with `rustup target add`. The Linux targets are `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl`. The macOS targets are `x86_64-apple-darwin` and `aarch64-apple-darwin` and use the SDK of the Apple developer tools. To build a single archive, for example, run `./scripts/package.sh aarch64-unknown-linux-musl`.
 
-Deploykit est distribué sous licence MIT. Les notices des dépendances se trouvent dans `NOTICE`.
+The version is written only in `Cargo.toml`. To publish, update this version, then push the matching tag, for example `v0.4.0`. The `.github/workflows/release.yml` workflow checks that the tag matches the version, runs the tests, builds the four archives and attaches them to a GitHub release with their checksums.
+
+Deploykit is distributed under the MIT license. The notices of the dependencies are in `NOTICE`.

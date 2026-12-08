@@ -1,3 +1,4 @@
+use crate::lang::{msg, tr};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{fs, path::Path};
@@ -11,22 +12,26 @@ pub fn deployment_error(error: anyhow::Error, dry_run: bool) -> anyhow::Error {
         if let Some(toml) = error.downcast_ref::<toml::de::Error>() {
             let offset = toml
                 .span()
-                .map(|s| format!(" à l’octet {}", s.start))
+                .map(|s| msg!(" at byte {}", " à l’octet {}", s.start))
                 .unwrap_or_default();
-            return anyhow::anyhow!("{NAME} : TOML invalide{offset}");
+            return anyhow::anyhow!(msg!(
+                "{NAME}: invalid TOML{offset}",
+                "{NAME} : TOML invalide{offset}"
+            ));
         }
         if let Some(json) = error.downcast_ref::<serde_json::Error>()
             && !json.is_io()
         {
-            let context = error
-                .chain()
-                .nth(1)
-                .map_or_else(|| "données JSON".into(), |_| error.to_string());
-            return anyhow::anyhow!(
+            let context = error.chain().nth(1).map_or_else(
+                || tr("JSON data", "données JSON").into(),
+                |_| error.to_string(),
+            );
+            return anyhow::anyhow!(msg!(
+                "{context}: invalid JSON (line {}, column {})",
                 "{context} : JSON invalide (ligne {}, colonne {})",
                 json.line(),
                 json.column()
-            );
+            ));
         }
     }
     error
@@ -51,6 +56,9 @@ pub struct Settings {
     pub migrate: Vec<String>,
     #[serde(default = "wait_default")]
     pub wait_seconds: u32,
+    /// Maximum duration of each one-off task. Unlimited when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_timeout_seconds: Option<u32>,
 }
 
 fn wait_default() -> u32 {
@@ -69,6 +77,7 @@ impl Default for Settings {
             backup: Vec::new(),
             migrate: Vec::new(),
             wait_seconds: wait_default(),
+            task_timeout_seconds: None,
         }
     }
 }
@@ -89,12 +98,18 @@ impl Settings {
     pub fn validate(&self) -> Result<()> {
         ensure!(
             self.version == 1,
-            "version de configuration inconnue : {}",
-            self.version
+            msg!(
+                "unknown configuration version: {}",
+                "version de configuration inconnue : {}",
+                self.version
+            )
         );
         ensure!(
             !self.compose_files.is_empty(),
-            "compose_files doit contenir au moins un fichier"
+            tr(
+                "compose_files must contain at least one file",
+                "compose_files doit contenir au moins un fichier"
+            )
         );
         for p in self
             .compose_files
@@ -102,7 +117,13 @@ impl Settings {
             .chain(&self.env_files)
             .chain(&self.runtime_paths)
         {
-            ensure!(local_path(p), "chemin relatif au dépôt attendu : {p:?}");
+            ensure!(
+                local_path(p),
+                msg!(
+                    "expected a path relative to the repository: {p:?}",
+                    "chemin relatif au dépôt attendu : {p:?}"
+                )
+            );
         }
         for n in self
             .services
@@ -111,17 +132,37 @@ impl Settings {
             .chain(self.backup.first())
             .chain(self.migrate.first())
         {
-            ensure!(service_name(n), "nom de service invalide : {n:?}");
+            ensure!(
+                service_name(n),
+                msg!(
+                    "invalid service name: {n:?}",
+                    "nom de service invalide : {n:?}"
+                )
+            );
         }
         ensure!(
             (1..=86400).contains(&self.wait_seconds),
-            "wait_seconds doit être compris entre 1 et 86400"
+            tr(
+                "wait_seconds must be between 1 and 86400",
+                "wait_seconds doit être compris entre 1 et 86400"
+            )
+        );
+        ensure!(
+            self.task_timeout_seconds
+                .is_none_or(|limit| (1..=86400).contains(&limit)),
+            tr(
+                "task_timeout_seconds must be between 1 and 86400",
+                "task_timeout_seconds doit être compris entre 1 et 86400"
+            )
         );
         Ok(())
     }
     pub fn load(dir: &Path) -> Result<Self> {
         let raw = fs::read_to_string(dir.join(NAME)).with_context(|| {
-            format!("lecture de {NAME} (versionner la configuration avant le déploiement)")
+            msg!(
+                "reading {NAME} (commit the configuration before deploying)",
+                "lecture de {NAME} (versionner la configuration avant le déploiement)"
+            )
         })?;
         let cfg: Self = toml::from_str(&raw).context(NAME)?;
         cfg.validate()?;

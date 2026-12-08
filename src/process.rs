@@ -1,9 +1,12 @@
+use crate::lang::msg;
 use anyhow::{Context, Result, ensure};
 use std::{
     ffi::OsStr,
     io::Write,
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    thread,
+    time::{Duration, Instant},
 };
 
 pub fn command(dir: &Path, program: &str) -> Command {
@@ -24,10 +27,13 @@ pub fn git(dir: &Path, dry_run: bool) -> Command {
     cmd
 }
 
+fn starting(cmd: &Command) -> String {
+    let program = cmd.get_program().to_string_lossy();
+    msg!("running {program}", "exécution de {program}")
+}
+
 pub fn run(cmd: &mut Command) -> Result<()> {
-    let status = cmd
-        .status()
-        .with_context(|| format!("exécution de {}", cmd.get_program().to_string_lossy()))?;
+    let status = cmd.status().with_context(|| starting(cmd))?;
     ensure!(
         status.success(),
         "{} ({status})",
@@ -36,11 +42,44 @@ pub fn run(cmd: &mut Command) -> Result<()> {
     Ok(())
 }
 
+/// Runs a command for at most `limit`. `stop` must make the command end, for
+/// example by removing its container. It runs once before a grace period and
+/// once more after the child has been killed. Returns false on timeout.
+pub fn run_within(cmd: &mut Command, limit: Duration, stop: impl Fn()) -> Result<bool> {
+    let program = cmd.get_program().to_string_lossy().into_owned();
+    let mut child = cmd
+        .spawn()
+        .with_context(|| msg!("running {program}", "exécution de {program}"))?;
+    let mut deadline = Instant::now() + limit;
+    let mut expired = false;
+    loop {
+        if let Some(status) = child.try_wait()? {
+            if expired {
+                return Ok(false);
+            }
+            ensure!(status.success(), "{program} ({status})");
+            return Ok(true);
+        }
+        if Instant::now() >= deadline {
+            if expired {
+                child.kill()?;
+                child.wait()?;
+                stop();
+                return Ok(false);
+            }
+            expired = true;
+            stop();
+            deadline = Instant::now() + Duration::from_secs(10);
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+}
+
 pub fn output(cmd: &mut Command) -> Result<Vec<u8>> {
     let out = cmd
         .stderr(Stdio::inherit())
         .output()
-        .with_context(|| format!("exécution de {}", cmd.get_program().to_string_lossy()))?;
+        .with_context(|| starting(cmd))?;
     ensure!(
         out.status.success(),
         "{} ({})",

@@ -1,12 +1,16 @@
 [package]
 name = "deploykit"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 rust-version = "1.89"
-description = "CLI de déploiement Git et Docker Compose sur un serveur autonome"
+description = "Git and Docker Compose deployment CLI for a standalone server"
 license = "MIT"
 readme = "README.md"
 exclude = ["/bin/", "/dist/"]
+
+[[bin]]
+name = "depkit"
+path = "src/main.rs"
 
 [dependencies]
 anyhow = "1"
