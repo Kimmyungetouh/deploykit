@@ -42,6 +42,13 @@ pub fn deployment_error(error: anyhow::Error, dry_run: bool) -> anyhow::Error {
 pub struct Settings {
     pub version: u32,
     pub compose_files: Vec<String>,
+    /// Files added after `compose_files` on a Linux host, for example a
+    /// host network that Docker Desktop does not provide.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub compose_files_linux: Vec<String>,
+    /// Files added after `compose_files` on a macOS host.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub compose_files_macos: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub env_files: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -70,6 +77,8 @@ impl Default for Settings {
         Self {
             version: 1,
             compose_files: Vec::new(),
+            compose_files_linux: Vec::new(),
+            compose_files_macos: Vec::new(),
             env_files: Vec::new(),
             runtime_paths: Vec::new(),
             services: Vec::new(),
@@ -114,6 +123,8 @@ impl Settings {
         for p in self
             .compose_files
             .iter()
+            .chain(&self.compose_files_linux)
+            .chain(&self.compose_files_macos)
             .chain(&self.env_files)
             .chain(&self.runtime_paths)
         {
@@ -157,11 +168,20 @@ impl Settings {
         );
         Ok(())
     }
+    /// The Compose files of this host, in merge order.
+    pub fn compose(&self) -> impl Iterator<Item = &String> {
+        let host = match std::env::consts::OS {
+            "linux" => self.compose_files_linux.as_slice(),
+            "macos" => self.compose_files_macos.as_slice(),
+            _ => &[],
+        };
+        self.compose_files.iter().chain(host)
+    }
     pub fn load(dir: &Path) -> Result<Self> {
         let raw = fs::read_to_string(dir.join(NAME)).with_context(|| {
             msg!(
-                "reading {NAME} (commit the configuration before deploying)",
-                "lecture de {NAME} (versionner la configuration avant le déploiement)"
+                "reading {NAME} (run depkit init to create the configuration)",
+                "lecture de {NAME} (lancer depkit init pour créer la configuration)"
             )
         })?;
         let cfg: Self = toml::from_str(&raw).context(NAME)?;

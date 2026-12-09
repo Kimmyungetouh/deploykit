@@ -3,7 +3,7 @@ use crate::{
     init::{self, Options},
     lang::{self, msg, say, tr},
     process,
-    state::Project,
+    state::{self, Project},
     update,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -21,7 +21,7 @@ use std::{
     about = "Deploy from a Git clone with Docker Compose"
 )]
 struct Cli {
-    /// Environment (default: DEPLOYKIT_ENV or local).
+    /// Environment (default: DEPLOYKIT_ENV, the one set by depkit env, or local).
     #[arg(long, global = true, value_name = "NAME")]
     env: Option<String>,
     /// Simulate the operations that change the project or the deployment.
@@ -37,7 +37,16 @@ enum Action {
     Init(Box<Options>),
     /// Validate the current project.
     Check,
-    /// Deploy a local Git revision.
+    /// Show or set the environment that this clone deploys.
+    Env {
+        /// Environment to remember for this clone, for example prod.
+        #[arg(value_name = "NAME")]
+        name: Option<String>,
+        /// Compose project to use instead of the derived name, to take over an existing stack.
+        #[arg(long, value_name = "PROJECT", requires = "name")]
+        project: Option<String>,
+    },
+    /// Deploy a Git revision; a branch name designates the branch of origin.
     Deploy {
         #[arg(default_value = "HEAD")]
         revision: String,
@@ -66,6 +75,17 @@ enum Action {
     },
     /// Stop the environment and keep its volumes.
     Down,
+    /// Run a Docker Compose command on the deployed release.
+    Compose {
+        /// Arguments of docker compose, for example: run --rm app sh.
+        #[arg(
+            trailing_var_arg = true,
+            allow_hyphen_values = true,
+            required = true,
+            value_name = "ARGS"
+        )]
+        args: Vec<String>,
+    },
     /// Replace this command with the latest published release.
     Update {
         /// Release to install instead of the latest one.
@@ -83,8 +103,8 @@ const HELP_FR: &[(&str, &str)] = &[
         "Déployer depuis un clone Git avec Docker Compose",
     ),
     (
-        "Environment (default: DEPLOYKIT_ENV or local)",
-        "Environnement (défaut : DEPLOYKIT_ENV ou local)",
+        "Environment (default: DEPLOYKIT_ENV, the one set by depkit env, or local)",
+        "Environnement (défaut : DEPLOYKIT_ENV, celui fixé par depkit env, ou local)",
     ),
     (
         "Simulate the operations that change the project or the deployment",
@@ -96,8 +116,28 @@ const HELP_FR: &[(&str, &str)] = &[
     ),
     ("Validate the current project", "Valider le projet courant"),
     (
-        "Deploy a local Git revision",
-        "Déployer une révision Git locale",
+        "Show or set the environment that this clone deploys",
+        "Afficher ou fixer l’environnement que ce clone déploie",
+    ),
+    (
+        "Environment to remember for this clone, for example prod",
+        "Environnement à mémoriser pour ce clone, par exemple prod",
+    ),
+    (
+        "Compose project to use instead of the derived name, to take over an existing stack",
+        "Projet Compose à utiliser au lieu du nom dérivé, pour reprendre une pile existante",
+    ),
+    (
+        "Deploy a Git revision; a branch name designates the branch of origin",
+        "Déployer une révision Git ; un nom de branche désigne la branche d’origin",
+    ),
+    (
+        "Run a Docker Compose command on the deployed release",
+        "Lancer une commande Docker Compose sur la version déployée",
+    ),
+    (
+        "Arguments of docker compose, for example: run --rm app sh",
+        "Arguments de docker compose, par exemple : run --rm app sh",
     ),
     (
         "Show the releases and the containers",
@@ -232,6 +272,80 @@ fn translate_help(mut cmd: Command) -> Command {
     cmd
 }
 
+fn invalid_env() -> &'static str {
+    tr(
+        "invalid environment name (1 to 32 lowercase letters, digits or hyphens)",
+        "nom d’environnement invalide (1 à 32 minuscules, chiffres ou tirets)",
+    )
+}
+
+/// Makes `name` the environment of this clone. `current` is the environment
+/// that the clone remembers so far, with the Compose project chosen for it.
+fn remember_env(
+    root: &Path,
+    current: Option<(String, Option<String>)>,
+    name: String,
+    project: Option<String>,
+    dry_run: bool,
+) -> Result<()> {
+    ensure!(state::env_name(&name), invalid_env());
+    // A chosen project name is only known to the clone while it remembers this
+    // environment. Its running containers would be lost under that name.
+    let stopped = |project: &Project| -> Result<()> {
+        let recorded = project.load()?;
+        ensure!(
+            recorded.stopped || (recorded.active.is_none() && recorded.attempt.is_none()),
+            msg!(
+                "the environment {} runs as the Compose project {}: stop it with depkit down first",
+                "l’environnement {} tourne sous le projet Compose {} : l’arrêter d’abord avec depkit down",
+                project.env,
+                project.name
+            )
+        );
+        Ok(())
+    };
+    let previous = match current {
+        Some((env, project)) if env == name => project,
+        Some((env, Some(project))) => {
+            let left = Project::new(root.to_owned(), env, Some(project))?;
+            stopped(&left)?;
+            if !dry_run {
+                left.release()?;
+            }
+            None
+        }
+        _ => None,
+    };
+    let before = Project::new(root.to_owned(), name.clone(), previous.clone())?;
+    let wanted = project.or(previous);
+    let after = Project::new(root.to_owned(), name, wanted.clone())?;
+    if after.name != before.name {
+        stopped(&before)?;
+        if !dry_run {
+            before.release()?;
+        }
+    }
+    if dry_run {
+        say!(
+            "Simulated: this clone would deploy the environment {} (Compose project {}).",
+            "Simulation : ce clone déploierait l’environnement {} (projet Compose {}).",
+            after.env,
+            after.name
+        );
+        return Ok(());
+    }
+    state::remember(root, state::ENV_KEY, Some(&after.env))?;
+    state::remember(root, state::PROJECT_KEY, wanted.as_deref())?;
+    after.claim(true)?;
+    say!(
+        "This clone now deploys the environment {} (Compose project {}).",
+        "Ce clone déploie maintenant l’environnement {} (projet Compose {}).",
+        after.env,
+        after.name
+    );
+    Ok(())
+}
+
 fn command_line() -> Command {
     if lang::french() {
         translate_help(Cli::command())
@@ -328,26 +442,47 @@ fn menu(root: &Path, env: &str, dry_run: bool) -> Result<Option<Action>> {
 pub fn run() -> Result<()> {
     let cli =
         Cli::from_arg_matches(&command_line().get_matches()).unwrap_or_else(|error| error.exit());
-    let env = cli
-        .env
-        .or_else(|| env::var("DEPLOYKIT_ENV").ok().filter(|s| !s.is_empty()))
-        .unwrap_or_else(|| "local".into());
-    ensure!(
-        env.len() <= 32
-            && env.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
-            && env
-                .bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'),
-        tr(
-            "invalid environment name (1 to 32 lowercase letters, digits or hyphens)",
-            "nom d’environnement invalide (1 à 32 minuscules, chiffres ou tirets)"
-        )
-    );
     // The update concerns the command itself and needs no project.
     if let Some(Action::Update { version }) = &cli.action {
         return update::update(version.as_deref(), cli.dry_run);
     }
     let root = process::project_root(cli.dry_run)?;
+    let remembered = state::setting(&root, state::ENV_KEY, cli.dry_run);
+    let env = cli
+        .env
+        .or_else(|| env::var("DEPLOYKIT_ENV").ok().filter(|s| !s.is_empty()))
+        .or_else(|| remembered.clone())
+        .unwrap_or_else(|| "local".into());
+    ensure!(state::env_name(&env), invalid_env());
+    // The Compose project chosen for this clone belongs to its own environment.
+    let chosen = |env: &str| {
+        (remembered.as_deref() == Some(env))
+            .then(|| state::setting(&root, state::PROJECT_KEY, cli.dry_run))
+            .flatten()
+    };
+    if let Some(Action::Env { name, project }) = cli.action {
+        return match name {
+            Some(name) => {
+                let current = remembered.clone().map(|env| {
+                    let project = chosen(&env);
+                    (env, project)
+                });
+                remember_env(&root, current, name, project, cli.dry_run)
+            }
+            None => {
+                let p = Project::new(root.clone(), env.clone(), chosen(&env))?;
+                say!("Environment: {}", "Environnement : {}", p.env);
+                say!("Compose project: {}", "Projet Compose : {}", p.name);
+                if remembered.is_none() {
+                    say!(
+                        "No environment is set for this clone: depkit env NAME remembers one.",
+                        "Aucun environnement n’est fixé pour ce clone : depkit env NOM en mémorise un."
+                    );
+                }
+                Ok(())
+            }
+        };
+    }
     let action = match cli.action {
         Some(a) => a,
         None if interactive() => match menu(&root, &env, cli.dry_run)? {
@@ -367,7 +502,8 @@ pub fn run() -> Result<()> {
             Ok(())
         }
         action => {
-            let p = Project::new(root, env)?;
+            let project = chosen(&env);
+            let p = Project::new(root, env, project)?;
             match action {
                 Action::Check => p.check(),
                 Action::Deploy { revision } => p
@@ -385,7 +521,10 @@ pub fn run() -> Result<()> {
                     .down(cli.dry_run)
                     .map_err(|err| config::deployment_error(err, cli.dry_run)),
                 Action::Logs { follow, service } => p.logs(follow, service.as_deref()),
-                Action::Version | Action::Init(_) | Action::Update { .. } => unreachable!(),
+                Action::Compose { args } => p.compose(&args, cli.dry_run),
+                Action::Version | Action::Init(_) | Action::Update { .. } | Action::Env { .. } => {
+                    unreachable!()
+                }
             }
         }
     }

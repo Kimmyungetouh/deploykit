@@ -120,7 +120,7 @@ depkit init --yes --compose deploy/compose.yaml \
 
 This example matches a project whose `web` service references an image that an external script built until now. `--build-service` adds a separate build override file. Its context is the root of the repository. The services that reference the same image use the same build. For an image provided by a registry, keep the existing reference.
 
-Repeat `--compose` for a second file, for example a Linux network override. The paths in these files follow the Compose rules, relative to the first file. The paths of `deploykit.toml` are relative to the Git root.
+Repeat `--compose` for a second file. A file that only one system needs, for example a Linux network override, goes in `compose_files_linux`, described below. The paths in these files follow the Compose rules, relative to the first file. The paths of `deploykit.toml` are relative to the Git root.
 
 ### Configure the deployment cycle
 
@@ -145,6 +145,15 @@ This example assumes that `web`, `worker`, `db` and `backup` are in the Compose 
 
 `env_files` gives the interpolation files of Compose. `runtime_paths` links unversioned files or directories of the clone into each release, for example a secret mounted in a container or a backup directory. Create these paths on the server before the deployment. The `.env` file at the root is also available when it exists. Keep private files in `.gitignore` and out of the build context with `.dockerignore`. For persistent data, prefer a named volume or a host directory that the releases share explicitly.
 
+`compose_files_linux` and `compose_files_macos` list Compose files that are added after `compose_files` on a host of that system. A typical use is a Linux file that gives the containers the network of the host, to reach a database on its loopback address, while Docker Desktop on macOS keeps the bridge network. A configuration that contains one of these keys requires Deploykit 0.5.0 or later.
+
+```toml
+compose_files = ["docker-compose.yml"]
+compose_files_linux = ["deploy/compose.linux.yml"]
+```
+
+`deploykit.toml` is normally committed with the project, so that each release keeps the configuration of its commit. If the deployed commit does not contain it, Deploykit uses the file of the clone and keeps a copy with the release, which a rollback reads again.
+
 ## Operate an environment
 
 Running `depkit` in a terminal opens the menu. The direct commands also run without interaction.
@@ -152,16 +161,46 @@ Running `depkit` in a terminal opens the menu. The direct commands also run with
 | Command | Effect |
 | --- | --- |
 | `depkit check` | Validates the configuration of the working directory and the service names. |
-| `depkit deploy [revision]` | Builds or pulls the images of a local Git revision, then starts the release. The default is `HEAD`. |
+| `depkit env [name] [--project name]` | Shows the environment of this clone, or remembers one for the next commands. `--project` chooses the name of the Compose project. |
+| `depkit deploy [revision]` | Builds or pulls the images of a Git revision, then starts the release. The default is `HEAD`, the commit of the clone. A branch name designates the branch of `origin`, fetched first. |
 | `depkit status` | Shows the Compose project, the last healthy release, the previous one, the current or interrupted attempt and the containers. |
 | `depkit logs [-f] [service]` | Shows the latest logs. `-f` follows new entries. |
 | `depkit releases` | Lists the recorded healthy releases, most recent first, with their deployment date. |
 | `depkit rollback [release]` | Restores the previous application release, or the last healthy release after a failed attempt or a stop. With an argument, reactivates the named release. |
 | `depkit prune [--keep N]` | Deletes the directories and the images of the releases beyond the N most recent ones, 5 by default. |
 | `depkit down` | Stops the environment and removes its containers and networks. The volumes, the images and the releases remain. |
+| `depkit compose <arguments>` | Runs a Docker Compose command with the files and the images of the active release. |
 | `depkit update [version]` | Replaces the `depkit` command with the latest published release, or with the given one. Works from any directory. |
 
-Use `--env preprod` or `DEPLOYKIT_ENV=preprod` to choose the environment. The default is `local`. One clone per environment gives each its own secrets, ports and database. The name of the Compose project depends on the path of the clone and on the environment name. A stack that already runs in production under another name needs an explicit switch, in particular for the volumes, the proxy and the ports. For a remote branch, fetch the revision with Git before you deploy it.
+`depkit env prod` makes `prod` the environment of the clone: the next commands use it without an option. `--env preprod` or `DEPLOYKIT_ENV=preprod` chooses another environment for one command. Without any of them, the environment is `local`. The choice is kept in the local Git configuration of the clone, under `deploykit.env`. One clone per environment gives each its own secrets, ports and database.
+
+`depkit deploy main` fetches `origin` and deploys `origin/main`, because the local branches of a server are often behind. `depkit deploy` without an argument deploys the commit of the clone. If the fetch fails, Deploykit warns and uses the references it already has.
+
+### Take over a stack that already runs
+
+The name of the Compose project depends on the path of the clone and on the environment name, so two clones never share a project. A stack that was started with `docker compose` or with another script has a name of its own, and Compose prefixes its named volumes with this name. To continue with the same containers, volumes and ports, give this name to the environment of the clone.
+
+```sh
+docker compose ls                 # name of the running project, for example shop
+depkit env prod --project shop
+depkit deploy
+```
+
+The first deployment replaces the containers of the project in place and keeps its volumes. Deploykit cannot return to the version that ran before this first deployment, so keep the former script until the new release is validated.
+
+A chosen project name belongs to one clone. Another clone that asks for the same name is refused while the first one exists. To give another name to an environment that runs, stop it first with `depkit down`. `git config --unset deploykit.project` returns to the derived name.
+
+### Run a Compose command
+
+`depkit compose` passes its arguments to `docker compose` with the project name, the Compose files and the images of the last healthy release. Before the first deployment, it uses the files of the clone.
+
+```sh
+depkit compose ps
+depkit compose run --rm web bin/app task users:create
+depkit compose exec web sh
+```
+
+The `--env` and `--dry-run` options go before `compose`. Use `deploy`, `rollback` and `down` to change what runs: Deploykit does not record an `up` or a `down` given this way.
 
 ### Return to a release, prune, stop
 
@@ -173,10 +212,10 @@ Use `--env preprod` or `DEPLOYKIT_ENV=preprod` to choose the environment. The de
 
 ### Deploy from CI
 
-Deploykit runs on the server. A CI job connects to it over SSH, fetches the commits and deploys the one it has just validated.
+Deploykit runs on the server. A CI job connects to it over SSH and deploys the commit it has just validated. Deploykit fetches `origin` before it resolves this commit.
 
 ```sh
-ssh deploy@server "cd /srv/app && git fetch --quiet origin && depkit --env production deploy $GITHUB_SHA"
+ssh deploy@server "cd /srv/app && depkit --env production deploy $GITHUB_SHA"
 ```
 
 `examples/ci/github-actions.yml` contains a complete GitHub Actions workflow with the SSH key and the verification of the server fingerprint. The account used on the server must be able to read the remote repository, for example with a deploy key.
@@ -192,7 +231,7 @@ depkit --env preprod rollback --dry-run
 depkit init --dry-run
 ```
 
-`deploy --dry-run [revision]` prepares a temporary copy of the chosen Git commit, `HEAD` by default, and uses the declared local paths to validate the Compose model and to show the planned steps. `rollback --dry-run` reads the state of the environment without writing to select the requested release, the previous release, or the last healthy release after a failed attempt or a stop, then checks the recorded files of this release. The Compose plugin loads the target model for these two operations. The preparation of the images, their verification with the Docker engine, the tasks and the health checks of the containers happen during the real run.
+`deploy --dry-run [revision]` prepares a temporary copy of the chosen Git commit, `HEAD` by default, and uses the declared local paths to validate the Compose model and to show the planned steps. A simulation fetches nothing: a branch name designates the branch of `origin` as it was last fetched. `rollback --dry-run` reads the state of the environment without writing to select the requested release, the previous release, or the last healthy release after a failed attempt or a stop, then checks the recorded files of this release. The Compose plugin loads the target model for these two operations. The preparation of the images, their verification with the Docker engine, the tasks and the health checks of the containers happen during the real run.
 
 The simulated deployment reads the versioned blobs without running the checkout filters of Git. The configuration files must be usable as they are versioned. The other files managed by Git LFS can remain pointers during the simulation.
 

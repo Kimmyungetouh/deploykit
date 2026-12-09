@@ -1,6 +1,6 @@
 use crate::{
     compose::{Compose, Model, read_pins, verify_pins},
-    config::{Settings, service_name},
+    config::{self, Settings, service_name},
     lang::{msg, say, tr, warning},
     process::{command, git, text, with_input},
     state::{Attempt, Project, Release, State, private_dir, read_json, utc, write_json},
@@ -69,14 +69,74 @@ impl Project {
         });
         self.save(s)
     }
+    /// The name to resolve for a requested revision. A branch name designates
+    /// the branch of `origin`, fetched first: the local branches of a server
+    /// are often behind. `HEAD` stays the commit of the clone.
+    fn remote_revision(&self, revision: &str, dry_run: bool) -> Result<String> {
+        let quiet = |cmd: &mut std::process::Command| {
+            cmd.stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .is_ok_and(|status| status.success())
+        };
+        if revision == "HEAD"
+            || !quiet(git(&self.root, dry_run).args(["remote", "get-url", "origin"]))
+        {
+            return Ok(revision.to_owned());
+        }
+        // A simulation writes nothing, so it reads the references already fetched.
+        if !dry_run
+            && !command(&self.root, "git")
+                .args(["fetch", "--quiet", "origin"])
+                .status()?
+                .success()
+        {
+            warning!(
+                "git fetch failed: using the local references.",
+                "git fetch a échoué : utilisation des références locales."
+            );
+        }
+        let branch = format!("refs/remotes/origin/{revision}");
+        Ok(
+            if quiet(git(&self.root, dry_run).args(["show-ref", "--verify", "--quiet", &branch])) {
+                format!("origin/{revision}")
+            } else {
+                revision.to_owned()
+            },
+        )
+    }
+    /// Runs a Compose command on the last healthy release, with its files and
+    /// its images, or on the clone before the first deployment.
+    pub fn compose(&self, args: &[String], dry_run: bool) -> Result<()> {
+        if dry_run {
+            say!(
+                "Simulated: docker compose {} in the project {}",
+                "Simulation : docker compose {} dans le projet {}",
+                args.join(" "),
+                self.name
+            );
+            return Ok(());
+        }
+        let Some(release) = self.load()?.active else {
+            let cfg = Settings::load(&self.root)?;
+            return Compose::new(&self.root, self, &cfg, "").passthrough(args);
+        };
+        let base = self.dir.join("releases").join(&release.id);
+        let src = base.join("src");
+        let cfg = Settings::load(&src)?;
+        let mut compose = Compose::new(&src, self, &cfg, &release.commit);
+        compose.overlay = Some(base.join("images.compose.json"));
+        compose.passthrough(args)
+    }
     pub fn deploy(&self, revision: &str, dry_run: bool) -> Result<()> {
         let _lock = (!dry_run).then(|| self.lock()).transpose()?;
         let mut state = self.load()?;
+        let target = self.remote_revision(revision, dry_run)?;
         let sha = text(git(&self.root, dry_run).args([
             "rev-parse",
             "--verify",
             "--end-of-options",
-            &format!("{revision}^{{commit}}"),
+            &format!("{target}^{{commit}}"),
         ]))
         .with_context(|| {
             msg!(
@@ -88,13 +148,15 @@ impl Project {
             sha.len() >= 12 && sha.bytes().all(|b| b.is_ascii_hexdigit()),
             tr("invalid Git revision", "révision Git invalide")
         );
+        // An untracked configuration is deployed as it is, so it is not reported here.
         if !dry_run
-            && !text(command(&self.root, "git").args([
+            && text(command(&self.root, "git").args([
                 "status",
                 "--porcelain",
                 "--untracked-files=normal",
             ]))?
-            .is_empty()
+            .lines()
+            .any(|line| line != format!("?? {}", config::NAME))
         {
             warning!(
                 "The repository has local changes. Deploying from the Git revision and the declared runtime paths.",
@@ -155,6 +217,17 @@ impl Project {
             )?;
         }
         let src = self.snapshot(&release.commit, base, dry_run)?;
+        // A configuration that the commit does not contain comes from the clone.
+        // The release keeps its own copy, which a rollback reads again.
+        let local = self.root.join(config::NAME);
+        if fs::symlink_metadata(src.join(config::NAME)).is_err() && local.is_file() {
+            fs::copy(&local, src.join(config::NAME))?;
+            say!(
+                "This commit does not contain {}: using the file of the clone.",
+                "Ce commit ne contient pas {} : utilisation du fichier du clone.",
+                config::NAME
+            );
+        }
         let cfg = Settings::load(&src)?;
         self.runtime(&src, &cfg)?;
         let mut cc = Compose::new(&src, self, &cfg, &release.commit);

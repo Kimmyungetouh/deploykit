@@ -579,3 +579,174 @@ fn check_keeps_validating_compose_with_dry_run() -> Result<()> {
     assert!(!fixture.xdg.try_exists()?);
     Ok(())
 }
+
+const CONFIG: &str = "version = 1\ncompose_files = [\"c.json\"]\n";
+const MODEL: &str = r#"{"services":{"web":{"image":"scratch"}}}"#;
+
+#[test]
+fn a_clone_remembers_its_environment_and_its_compose_project() -> Result<()> {
+    let fixture = Fixture::new()?;
+    fixture.git(&["init", "-q"])?;
+    fs::write(fixture.clone.join("deploykit.toml"), CONFIG)?;
+    fs::write(fixture.clone.join("c.json"), MODEL)?;
+    fixture.commit("first")?;
+    let (derived, _) = fixture.project();
+    // The fixture names its environment; here the clone decides.
+    let cli = || -> Result<Command> {
+        let mut command = fixture.cli()?;
+        command.env_remove("DEPLOYKIT_ENV");
+        Ok(command)
+    };
+    let run = |args: &[&str]| -> Result<Output> { Ok(cli()?.args(args).output()?) };
+
+    assert_contains_all(&success(run(&["env"])?)?, &["local", &derived]);
+    let simulated = success(run(&["--dry-run", "env", "prod", "--project", "shop"])?)?;
+    assert_contains_all(&simulated, &["prod", "shop"]);
+    assert_contains_all(&success(run(&["env"])?)?, &["local", &derived]);
+    assert!(failure(run(&["env", "prod", "--project", "Shop!"])?)?.contains("Shop!"));
+    assert!(!failure(run(&["env", "Prod"])?)?.is_empty());
+
+    success(run(&["env", "prod", "--project", "shop"])?)?;
+    let shown = success(run(&["env"])?)?;
+    assert_contains_all(&shown, &["Environment: prod", "Compose project: shop"]);
+    let report = success(run(&["deploy", "--dry-run"])?)?;
+    assert_contains_all(&report, &["Environment: prod", "Compose project: shop"]);
+    // Another environment of the same clone keeps a name of its own.
+    let demo = success(run(&["--env", "demo", "deploy", "--dry-run"])?)?;
+    assert_contains_all(&demo, &["Environment: demo", "Compose project: app-demo-"]);
+
+    // A copy of the clone cannot take the same Compose project.
+    let copy = fixture.clone.with_file_name("copy");
+    fs::create_dir(&copy)?;
+    let elsewhere =
+        |args: &[&str]| -> Result<Output> { Ok(cli()?.current_dir(&copy).args(args).output()?) };
+    success(
+        fixture
+            .command("git")
+            .current_dir(&copy)
+            .args(["init", "-q"])
+            .output()?,
+    )?;
+    let refused = failure(elsewhere(&["env", "prod", "--project", "shop"])?)?;
+    assert_contains_all(&refused, &["shop", &fixture.clone.display().to_string()]);
+
+    // Leaving the environment gives the name back.
+    assert_contains_all(&success(run(&["env", "preprod"])?)?, &["app-preprod-"]);
+    assert_contains_all(&success(run(&["env"])?)?, &["preprod", "app-preprod-"]);
+    success(elsewhere(&["env", "prod", "--project", "shop"])?)?;
+    Ok(())
+}
+
+#[test]
+fn deploy_uses_the_untracked_configuration_of_the_clone() -> Result<()> {
+    let fixture = Fixture::new()?;
+    fixture.git(&["init", "-q"])?;
+    fs::write(fixture.clone.join("c.json"), MODEL)?;
+    let commit = fixture.commit("without configuration")?;
+    fs::write(fixture.clone.join("deploykit.toml"), CONFIG)?;
+    let before = tree(&fixture.clone)?;
+    let report = success(fixture.cli()?.args(["deploy", "--dry-run"]).output()?)?;
+    assert_contains_all(
+        &report,
+        &["does not contain deploykit.toml", &commit, "web"],
+    );
+    assert_eq!(tree(&fixture.clone)?, before);
+    Ok(())
+}
+
+#[test]
+fn a_branch_name_designates_the_branch_of_origin() -> Result<()> {
+    let fixture = Fixture::new()?;
+    fixture.git(&["init", "-q", "-b", "main"])?;
+    fs::write(fixture.clone.join("deploykit.toml"), CONFIG)?;
+    fs::write(fixture.clone.join("c.json"), MODEL)?;
+    let local = fixture.commit("local")?;
+    let origin = fixture.clone.with_file_name("origin.git");
+    let origin_url = origin.display().to_string();
+    fixture.git(&["init", "-q", "--bare", "-b", "main", &origin_url])?;
+    fixture.git(&["remote", "add", "origin", &origin_url])?;
+    fixture.git(&["push", "-q", "origin", "main"])?;
+
+    // The remote branch advances without this clone knowing it.
+    let other = fixture.clone.with_file_name("other");
+    fixture.git(&["clone", "-q", &origin_url, &other.display().to_string()])?;
+    fs::write(other.join("page"), "new")?;
+    let in_other = |args: &[&str]| -> Result<String> {
+        success(
+            fixture
+                .command("git")
+                .current_dir(&other)
+                .args(args)
+                .output()?,
+        )
+    };
+    in_other(&["add", "page"])?;
+    in_other(&[
+        "-c",
+        "user.name=Deploykit Tests",
+        "-c",
+        "user.email=deploykit@example.invalid",
+        "commit",
+        "-qm",
+        "remote",
+    ])?;
+    let remote = in_other(&["rev-parse", "HEAD"])?.trim().to_owned();
+    in_other(&["push", "-q", "origin", "HEAD:main"])?;
+
+    // A simulation fetches nothing and reads the references it already has.
+    let preview = success(
+        fixture
+            .cli()?
+            .args(["deploy", "main", "--dry-run"])
+            .output()?,
+    )?;
+    assert_contains_all(&preview, &[&local]);
+    // A deployment fetches first. The Docker stand-in then refuses to build.
+    let attempt = fixture.cli()?.args(["deploy", "main"]).output()?;
+    assert!(!attempt.status.success());
+    assert_contains_all(&String::from_utf8_lossy(&attempt.stdout), &[&remote]);
+    // HEAD stays the commit of the clone.
+    let head = fixture.cli()?.args(["deploy"]).output()?;
+    assert_contains_all(&String::from_utf8_lossy(&head.stdout), &[&local]);
+    Ok(())
+}
+
+#[test]
+fn compose_passes_its_arguments_to_the_project() -> Result<()> {
+    let fixture = Fixture::new()?;
+    fixture.git(&["init", "-q"])?;
+    fs::write(fixture.clone.join("deploykit.toml"), CONFIG)?;
+    fs::write(fixture.clone.join("c.json"), MODEL)?;
+    let (name, _) = fixture.project();
+    let simulated = success(
+        fixture
+            .cli()?
+            .args(["--dry-run", "compose", "run", "--rm", "web", "sh"])
+            .output()?,
+    )?;
+    assert_contains_all(&simulated, &["docker compose run --rm web sh", &name]);
+    assert!(fixture.docker_calls()?.is_empty());
+
+    let docker = fixture.bin.join("docker");
+    fs::write(
+        &docker,
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$DEPLOYKIT_TEST_DOCKER_LOG\"\n",
+    )?;
+    success(
+        fixture
+            .cli()?
+            .args(["compose", "run", "--rm", "web", "sh", "-c", "exit 0"])
+            .output()?,
+    )?;
+    let calls = fixture.docker_calls()?;
+    let file = fixture.clone.join("c.json").display().to_string();
+    assert_contains_all(
+        &calls,
+        &[
+            &format!("compose -p {name} "),
+            &file,
+            "run --rm web sh -c exit 0",
+        ],
+    );
+    Ok(())
+}

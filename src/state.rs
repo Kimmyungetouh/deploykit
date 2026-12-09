@@ -108,8 +108,57 @@ pub fn utc(seconds: u64) -> String {
 pub struct Project {
     pub root: PathBuf,
     pub env: String,
+    /// Name of the Compose project.
     pub name: String,
     pub dir: PathBuf,
+    /// File that records which clone owns a Compose project chosen with `depkit env`.
+    claim: Option<PathBuf>,
+}
+
+/// Settings of a clone, kept in its local Git configuration by `depkit env`.
+pub const ENV_KEY: &str = "deploykit.env";
+pub const PROJECT_KEY: &str = "deploykit.project";
+
+pub fn setting(root: &Path, key: &str, dry_run: bool) -> Option<String> {
+    let out = git(root, dry_run)
+        .args(["config", "--local", "--get", key])
+        .output()
+        .ok()?;
+    let value = String::from_utf8(out.stdout).ok()?;
+    let value = value.trim_end_matches(['\n', '\r']);
+    (out.status.success() && !value.is_empty()).then(|| value.to_owned())
+}
+
+/// Records a setting of the clone, or removes it when `value` is absent.
+pub fn remember(root: &Path, key: &str, value: Option<&str>) -> Result<()> {
+    let mut cmd = git(root, false);
+    cmd.args(["config", "--local"]);
+    match value {
+        Some(value) => cmd.args([key, value]),
+        None if setting(root, key, false).is_none() => return Ok(()),
+        None => cmd.args(["--unset", key]),
+    };
+    run(cmd.stdout(std::process::Stdio::null())).context(tr(
+        "the environment of a clone is kept in its Git configuration",
+        "l’environnement d’un clone est conservé dans sa configuration Git",
+    ))
+}
+
+pub fn env_name(name: &str) -> bool {
+    name.len() <= 32
+        && name.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+/// The names that Docker Compose accepts for a project.
+pub fn project_name(name: &str) -> bool {
+    name.len() <= 63
+        && name.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_'))
 }
 
 pub fn private_dir(path: &Path) -> io::Result<()> {
@@ -139,7 +188,8 @@ pub fn read_json<T: DeserializeOwned>(path: &Path) -> Result<T> {
 }
 
 impl Project {
-    pub fn new(root: PathBuf, env: String) -> Result<Self> {
+    /// `chosen` replaces the Compose project name derived from the clone.
+    pub fn new(root: PathBuf, env: String, chosen: Option<String>) -> Result<Self> {
         let base = env::var_os("XDG_STATE_HOME")
             .filter(|s| !s.is_empty())
             .map(PathBuf::from)
@@ -155,7 +205,52 @@ impl Project {
                 "XDG_STATE_HOME doit être absolu"
             )
         );
-        Ok(Self::under(root, env, &base))
+        let mut project = Self::under(root, env, &base);
+        if let Some(name) = chosen {
+            ensure!(
+                project_name(&name),
+                msg!(
+                    "invalid Compose project name: {name:?}",
+                    "nom de projet Compose invalide : {name:?}"
+                )
+            );
+            project.claim = Some(base.join("deploykit").join(".projects").join(&name));
+            project.name = name;
+            project.claim(false)?;
+        }
+        Ok(project)
+    }
+    /// The derived name of a project contains the path of its clone, so two
+    /// clones never share it. A chosen name has no such protection: the first
+    /// clone that deploys with it owns it while that clone exists.
+    pub fn claim(&self, write: bool) -> Result<()> {
+        let Some(file) = &self.claim else {
+            return Ok(());
+        };
+        match fs::read(file) {
+            Ok(owner) => {
+                let owner = Path::new(std::ffi::OsStr::from_bytes(&owner));
+                if owner == self.root {
+                    return Ok(());
+                }
+                ensure!(
+                    !owner.exists(),
+                    msg!(
+                        "the Compose project {} belongs to another clone: {}",
+                        "le projet Compose {} appartient à un autre clone : {}",
+                        self.name,
+                        owner.display()
+                    )
+                );
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+            Err(e) => return Err(e.into()),
+        }
+        if write {
+            private_dir(file.parent().context("claim")?)?;
+            fs::write(file, self.root.as_os_str().as_bytes())?;
+        }
+        Ok(())
     }
     // This exact slug and the first six SHA-256 bytes identify existing Compose
     // projects and their locks, even after upgrading the CLI.
@@ -188,6 +283,19 @@ impl Project {
             env,
             name,
             dir,
+            claim: None,
+        }
+    }
+    /// Gives up the chosen Compose project name, so that another clone can take it.
+    pub fn release(&self) -> Result<()> {
+        let Some(file) = &self.claim else {
+            return Ok(());
+        };
+        match fs::read(file) {
+            Ok(owner) if owner == self.root.as_os_str().as_bytes() => Ok(fs::remove_file(file)?),
+            Ok(_) => Ok(()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e.into()),
         }
     }
     pub fn load(&self) -> Result<State> {
@@ -206,6 +314,7 @@ impl Project {
         write_json(&self.dir.join("state.json"), s)
     }
     pub fn lock(&self) -> Result<File> {
+        self.claim(true)?;
         private_dir(&self.dir)?;
         let f = OpenOptions::new()
             .read(true)

@@ -120,7 +120,7 @@ depkit init --yes --compose deploy/compose.yaml \
 
 Cet exemple correspond à un projet dont le service `web` référence une image construite jusqu’ici par un script externe. `--build-service` ajoute un fichier de surcharge de construction séparé. Son contexte est la racine du dépôt. Les services qui référencent la même image utilisent la même construction. Pour une image fournie par un registre, il suffit de conserver la référence existante.
 
-Répéter `--compose` pour un second fichier, par exemple une surcharge réseau Linux. Les chemins dans ces fichiers suivent les règles de Compose, relativement au premier fichier. Les chemins de `deploykit.toml` sont relatifs à la racine Git.
+Répéter `--compose` pour un second fichier. Un fichier dont un seul système a besoin, par exemple une surcharge réseau Linux, va dans `compose_files_linux`, décrit plus bas. Les chemins dans ces fichiers suivent les règles de Compose, relativement au premier fichier. Les chemins de `deploykit.toml` sont relatifs à la racine Git.
 
 ### Configurer le cycle de déploiement
 
@@ -145,6 +145,15 @@ Cet exemple suppose que `web`, `worker`, `db` et `backup` figurent dans le Compo
 
 `env_files` fournit les fichiers d’interpolation de Compose. `runtime_paths` relie à chaque version des fichiers ou dossiers non versionnés du clone, par exemple un secret monté dans un conteneur ou un répertoire de sauvegarde. Créer ces chemins sur le serveur avant le déploiement. Le `.env` de la racine est aussi disponible lorsqu’il existe. Garder les fichiers privés dans le `.gitignore` et hors du contexte de build via le `.dockerignore`. Pour les données persistantes, privilégier un volume nommé ou un dossier hôte explicitement partagé entre versions.
 
+`compose_files_linux` et `compose_files_macos` listent des fichiers Compose ajoutés après `compose_files` sur un hôte de ce système. Un usage courant est un fichier Linux qui donne aux conteneurs le réseau de l’hôte, pour joindre une base sur sa boucle locale, alors que Docker Desktop sur macOS garde le réseau bridge. Une configuration qui contient l’une de ces clés demande Deploykit 0.5.0 ou une version ultérieure.
+
+```toml
+compose_files = ["docker-compose.yml"]
+compose_files_linux = ["deploy/compose.linux.yml"]
+```
+
+`deploykit.toml` est normalement commité avec le projet, pour que chaque version garde la configuration de son commit. Si le commit déployé ne le contient pas, Deploykit utilise le fichier du clone et en garde une copie avec la version, que le retour arrière relit.
+
 ## Exploiter un environnement
 
 Lancer `depkit` dans un terminal ouvre le menu. Les commandes directes s’exécutent aussi sans interaction.
@@ -152,16 +161,46 @@ Lancer `depkit` dans un terminal ouvre le menu. Les commandes directes s’exéc
 | Commande | Effet |
 | --- | --- |
 | `depkit check` | Valide la configuration du dossier de travail et les noms des services. |
-| `depkit deploy [révision]` | Construit ou récupère les images d’une révision Git locale puis démarre la version. La valeur par défaut est `HEAD`. |
+| `depkit env [nom] [--project nom]` | Affiche l’environnement de ce clone, ou en mémorise un pour les commandes suivantes. `--project` choisit le nom du projet Compose. |
+| `depkit deploy [révision]` | Construit ou récupère les images d’une révision Git puis démarre la version. La valeur par défaut est `HEAD`, le commit du clone. Un nom de branche désigne la branche d’`origin`, récupérée au préalable. |
 | `depkit status` | Affiche le projet Compose, la dernière version saine, la précédente, la tentative en cours ou interrompue et les conteneurs présents. |
 | `depkit logs [-f] [service]` | Affiche les derniers journaux. `-f` suit les nouvelles entrées. |
 | `depkit releases` | Liste les versions saines enregistrées, de la plus récente à la plus ancienne, avec leur date de déploiement. |
 | `depkit rollback [version]` | Rétablit la version applicative précédente, ou la dernière version saine après une tentative inaboutie ou un arrêt. Avec un argument, réactive la version désignée. |
 | `depkit prune [--keep N]` | Supprime les dossiers et les images des versions au-delà des N plus récentes, 5 par défaut. |
 | `depkit down` | Arrête l’environnement et supprime ses conteneurs et ses réseaux. Les volumes, les images et les versions restent. |
+| `depkit compose <arguments>` | Lance une commande Docker Compose avec les fichiers et les images de la version active. |
 | `depkit update [version]` | Remplace la commande `depkit` par la dernière version publiée, ou par celle indiquée. Fonctionne depuis n’importe quel dossier. |
 
-Utiliser `--env preprod` ou `DEPLOYKIT_ENV=preprod` pour choisir l’environnement. Le défaut est `local`. Un clone par environnement permet d’attribuer à chacun ses secrets, ses ports et sa base. Le nom du projet Compose dépend du chemin du clone et du nom d’environnement. Une pile déjà en production sous un autre nom demande une bascule explicite, notamment pour les volumes, le proxy et les ports. Pour une branche distante, récupérer la révision avec Git avant de la déployer.
+`depkit env prod` fait de `prod` l’environnement du clone : les commandes suivantes l’utilisent sans option. `--env preprod` ou `DEPLOYKIT_ENV=preprod` choisit un autre environnement pour une commande. Sans aucun des trois, l’environnement est `local`. Le choix est conservé dans la configuration Git locale du clone, sous `deploykit.env`. Un clone par environnement permet d’attribuer à chacun ses secrets, ses ports et sa base.
+
+`depkit deploy main` récupère `origin` et déploie `origin/main`, car les branches locales d’un serveur sont souvent en retard. `depkit deploy` sans argument déploie le commit du clone. Si la récupération échoue, Deploykit le signale et utilise les références déjà présentes.
+
+### Reprendre une pile qui tourne déjà
+
+Le nom du projet Compose dépend du chemin du clone et du nom d’environnement : deux clones ne partagent donc jamais un projet. Une pile lancée avec `docker compose` ou avec un autre script porte son propre nom, et Compose préfixe ses volumes nommés par ce nom. Pour continuer avec les mêmes conteneurs, volumes et ports, donner ce nom à l’environnement du clone.
+
+```sh
+docker compose ls                 # nom du projet qui tourne, par exemple shop
+depkit env prod --project shop
+depkit deploy
+```
+
+Le premier déploiement remplace sur place les conteneurs du projet et garde ses volumes. Deploykit ne peut pas revenir à la version qui tournait avant ce premier déploiement : conserver l’ancien script jusqu’à la validation de la nouvelle version.
+
+Un nom de projet choisi appartient à un seul clone. Un autre clone qui demande le même nom est refusé tant que le premier existe. Pour donner un autre nom à un environnement qui tourne, l’arrêter d’abord avec `depkit down`. `git config --unset deploykit.project` revient au nom dérivé.
+
+### Lancer une commande Compose
+
+`depkit compose` transmet ses arguments à `docker compose` avec le nom du projet, les fichiers Compose et les images de la dernière version saine. Avant le premier déploiement, il utilise les fichiers du clone.
+
+```sh
+depkit compose ps
+depkit compose run --rm web bin/app task users:create
+depkit compose exec web sh
+```
+
+Les options `--env` et `--dry-run` se placent avant `compose`. Utiliser `deploy`, `rollback` et `down` pour changer ce qui tourne : Deploykit n’enregistre pas un `up` ou un `down` donné de cette façon.
 
 ### Revenir à une version, nettoyer, arrêter
 
@@ -173,10 +212,10 @@ Utiliser `--env preprod` ou `DEPLOYKIT_ENV=preprod` pour choisir l’environneme
 
 ### Déployer depuis une CI
 
-Deploykit s’exécute sur le serveur. Une CI s’y connecte en SSH, récupère les commits et déploie celui qu’elle vient de valider.
+Deploykit s’exécute sur le serveur. Une CI s’y connecte en SSH et déploie le commit qu’elle vient de valider. Deploykit récupère `origin` avant de résoudre ce commit.
 
 ```sh
-ssh deploy@serveur "cd /srv/app && git fetch --quiet origin && depkit --env production deploy $GITHUB_SHA"
+ssh deploy@serveur "cd /srv/app && depkit --env production deploy $GITHUB_SHA"
 ```
 
 `examples/ci/github-actions.yml` contient un workflow GitHub Actions complet avec la clé SSH et la vérification de l’empreinte du serveur. Le compte utilisé sur le serveur doit pouvoir lire le dépôt distant, par exemple avec une clé de déploiement.
@@ -192,7 +231,7 @@ depkit --env preprod rollback --dry-run
 depkit init --dry-run
 ```
 
-`deploy --dry-run [révision]` prépare une copie temporaire du commit Git choisi, `HEAD` par défaut, et utilise les chemins locaux déclarés pour valider le modèle Compose et afficher les étapes prévues. `rollback --dry-run` consulte l’état de l’environnement en lecture seule pour sélectionner la version demandée, la version précédente, ou la dernière version saine après une tentative inaboutie ou un arrêt, puis vérifie les fichiers enregistrés de cette version. Le plugin Compose charge le modèle cible pour ces deux opérations. La préparation des images, leur vérification auprès du moteur Docker, le lancement des tâches et les contrôles de santé des conteneurs ont lieu lors de l’exécution réelle.
+`deploy --dry-run [révision]` prépare une copie temporaire du commit Git choisi, `HEAD` par défaut, et utilise les chemins locaux déclarés pour valider le modèle Compose et afficher les étapes prévues. Une simulation ne récupère rien : un nom de branche désigne la branche d’`origin` telle qu’elle a été récupérée la dernière fois. `rollback --dry-run` consulte l’état de l’environnement en lecture seule pour sélectionner la version demandée, la version précédente, ou la dernière version saine après une tentative inaboutie ou un arrêt, puis vérifie les fichiers enregistrés de cette version. Le plugin Compose charge le modèle cible pour ces deux opérations. La préparation des images, leur vérification auprès du moteur Docker, le lancement des tâches et les contrôles de santé des conteneurs ont lieu lors de l’exécution réelle.
 
 Le déploiement simulé lit les blobs versionnés sans exécuter les filtres de checkout de Git. Les fichiers de configuration doivent être exploitables tels que versionnés. Les autres fichiers gérés par Git LFS peuvent rester sous forme de pointeurs pendant la simulation.
 

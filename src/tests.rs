@@ -95,6 +95,27 @@ fn versioned_configuration_rejects_unknown_keys_and_paths_outside_clone() -> Res
         task_timeout_seconds: limit,
         ..Settings::default()
     };
+    // The files of the other system are left out.
+    let hosts = Settings {
+        compose_files: vec!["compose.yaml".into()],
+        compose_files_linux: vec!["linux.yaml".into()],
+        compose_files_macos: vec!["macos.yaml".into()],
+        ..Settings::default()
+    };
+    hosts.validate()?;
+    let expected: &[&str] = if cfg!(target_os = "linux") {
+        &["compose.yaml", "linux.yaml"]
+    } else if cfg!(target_os = "macos") {
+        &["compose.yaml", "macos.yaml"]
+    } else {
+        &["compose.yaml"]
+    };
+    assert_eq!(hosts.compose().collect::<Vec<_>>(), expected);
+    let outside = Settings {
+        compose_files_linux: vec!["../linux.yaml".into()],
+        ..limited(None)
+    };
+    assert!(outside.validate().is_err());
     assert!(limited(None).validate().is_ok());
     assert!(limited(Some(600)).validate().is_ok());
     assert!(limited(Some(0)).validate().is_err());

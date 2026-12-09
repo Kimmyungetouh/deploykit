@@ -211,7 +211,7 @@ fn adopt(
         "Compose existant : {}",
         cfg.compose_files.join(", ")
     );
-    let p = Project::new(root.to_owned(), env.into())?;
+    let p = Project::new(root.to_owned(), env.into(), None)?;
     let model = Compose::new(root, &p, cfg, "").model(true, dry_run)?;
     let compose_dir = Path::new(&cfg.compose_files[0])
         .parent()

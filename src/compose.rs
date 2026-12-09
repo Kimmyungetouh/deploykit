@@ -247,13 +247,17 @@ impl<'a> Compose<'a> {
                 c.arg("--env-file").arg(self.dir.join(f));
             }
         }
-        for f in &self.cfg.compose_files {
+        for f in self.cfg.compose() {
             c.arg("-f").arg(self.dir.join(f));
         }
         if let Some(path) = &self.overlay {
             c.arg("-f").arg(path);
         }
         c
+    }
+    /// Runs any Compose command with the files and the images of this release.
+    pub fn passthrough(&self, args: &[String]) -> Result<()> {
+        run(self.cmd(false).args(args))
     }
     pub fn model(&self, discovery: bool, dry_run: bool) -> Result<Model> {
         let mut cmd = self.cmd(discovery);
