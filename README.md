@@ -43,12 +43,13 @@ From a clone of the sources, `./install.sh` uses a local archive of `dist/` or c
 
 ## Try it with a standalone project
 
-From the directory of the kit or of the extracted archive, copy the small HTTP application to a new directory.
+From the directory of the kit or of the extracted archive, copy the Dockerfile of the small HTTP application to a new directory and create the page it serves.
 
 ```sh
 demo=$(mktemp -d)
-cp examples/hello/Dockerfile examples/hello/index.html "$demo/"
+cp examples/hello/Dockerfile "$demo/"
 cd "$demo"
+echo '<h1>Hello from Deploykit</h1>' >index.html
 git init
 depkit init --yes
 depkit check

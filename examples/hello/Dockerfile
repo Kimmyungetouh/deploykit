@@ -1,3 +1,4 @@
+# Serves the index.html of the build context; create this page before building.
 FROM busybox:1.36.1
 WORKDIR /www
 COPY index.html .

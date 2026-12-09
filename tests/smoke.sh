@@ -32,7 +32,8 @@ cleanup() {
 }
 trap cleanup EXIT
 mkdir "$work/site"
-cp "$source_dir/Dockerfile" "$source_dir/index.html" "$work/site/"
+# The page that the Dockerfile serves is written before each commit.
+cp "$source_dir/Dockerfile" "$work/site/"
 cd "$work/site"
 git -c init.defaultBranch=main init -q
 git config user.name "Deploykit test"
