@@ -19,7 +19,7 @@ curl -fsSL https://raw.githubusercontent.com/Kimmyungetouh/deploykit/main/instal
 The script detects the system and the architecture, downloads the matching archive from the [releases page](https://github.com/Kimmyungetouh/deploykit/releases), verifies its SHA-256 checksum and installs the `depkit` command in `~/.local/bin`. It then says whether this directory is missing from `PATH` and whether Git, Docker or the Compose plugin is missing. It does not install them. Options go after `sh -s --`:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/Kimmyungetouh/deploykit/main/install.sh | sh -s -- --version 0.4.0 --bin-dir /usr/local/bin
+curl -fsSL https://raw.githubusercontent.com/Kimmyungetouh/deploykit/main/install.sh | sh -s -- --version 0.4.1 --bin-dir /usr/local/bin
 ```
 
 `--version` picks a release instead of the latest one, and `--bin-dir` picks the directory that receives the command. Running the same command again upgrades the installation.
@@ -28,7 +28,7 @@ Each `vX.Y.Z` tag publishes the archives and their checksums. To install without
 
 ```sh
 # Example for a Linux x86-64 server
-version=0.4.0
+version=0.4.1
 base="https://github.com/Kimmyungetouh/deploykit/releases/download/v$version"
 curl -fsSLO "$base/deploykit_${version}_linux_amd64.tar.gz"
 curl -fsSLO "$base/deploykit_${version}_linux_amd64.tar.gz.sha256"
