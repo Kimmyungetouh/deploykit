@@ -5,7 +5,7 @@
 #   curl -fsSL https://raw.githubusercontent.com/Kimmyungetouh/deploykit/main/install.sh | sh
 # With options:
 #   curl -fsSL https://raw.githubusercontent.com/Kimmyungetouh/deploykit/main/install.sh |
-#       sh -s -- --version 0.4.1 --bin-dir /usr/local/bin
+#       sh -s -- --version 0.4.2 --bin-dir /usr/local/bin
 #
 # Run from an extracted release archive or from a source checkout, it installs
 # the local copy and downloads nothing.
@@ -15,6 +15,8 @@ repository="Kimmyungetouh/deploykit"
 releases="${DEPLOYKIT_RELEASES_URL:-https://github.com/$repository/releases}"
 tmp=""
 staged=""
+spinner=""
+label=""
 
 usage() {
     cat <<'EOF'
@@ -30,12 +32,55 @@ or a source checkout, the local copy is installed unless a release is named.
 EOF
 }
 
+# Starts a step. In a terminal, a spinner turns next to its label until
+# finish is called; elsewhere the label is printed once.
+begin() {
+    label=$1
+    if [ -t 2 ]; then
+        (
+            while :; do
+                for frame in ⠋ ⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧ ⠇ ⠏; do
+                    printf '\r%s %s' "$frame" "$label" >&2
+                    sleep 0.1 2>/dev/null || sleep 1
+                done
+            done
+        ) &
+        spinner=$!
+    else
+        echo "$label"
+    fi
+}
+
+# Ends the current step and replaces the spinner with the mark $1.
+finish() {
+    if [ -n "$spinner" ]; then
+        kill "$spinner" 2>/dev/null || true
+        wait "$spinner" 2>/dev/null || true
+        spinner=""
+        printf '\r%s %s\n' "$1" "$label" >&2
+    fi
+}
+
 fail() {
+    finish "✗"
     echo "install.sh: $*" >&2
     exit 1
 }
 
+# Runs curl on the URL given last. Its messages are kept out of the terminal,
+# where they would mix with the spinner, and reported on failure.
+fetch() {
+    for url in "$@"; do :; done
+    if ! curl -fsSL --retry 3 "$@" 2>"$tmp/curl.err"; then
+        fail "cannot download $url ($(cat "$tmp/curl.err"))"
+    fi
+}
+
 cleanup() {
+    if [ -n "$spinner" ]; then
+        kill "$spinner" 2>/dev/null || true
+        printf '\n' >&2
+    fi
     if [ -n "$staged" ]; then rm -f -- "$staged"; fi
     if [ -n "$tmp" ]; then rm -rf -- "$tmp"; fi
 }
@@ -56,9 +101,9 @@ platform() {
 # Checks the archive $2 of directory $1 against its .sha256 file.
 verify() {
     if command -v sha256sum >/dev/null 2>&1; then
-        (cd "$1" && sha256sum -c "$2.sha256" >/dev/null) || fail "checksum mismatch for $2"
+        (cd "$1" && sha256sum -c "$2.sha256" >/dev/null 2>&1) || fail "checksum mismatch for $2"
     elif command -v shasum >/dev/null 2>&1; then
-        (cd "$1" && shasum -a 256 -c "$2.sha256" >/dev/null) || fail "checksum mismatch for $2"
+        (cd "$1" && shasum -a 256 -c "$2.sha256" >/dev/null 2>&1) || fail "checksum mismatch for $2"
     else
         fail "sha256sum or shasum is required to verify the download"
     fi
@@ -66,32 +111,34 @@ verify() {
 
 # Takes the command out of the archive $1 into $tmp.
 unpack() {
-    tar -xzf "$1" -C "$tmp" depkit || fail "this release does not provide the depkit command"
+    tar -xzf "$1" -C "$tmp" depkit 2>/dev/null || fail "this release does not provide the depkit command"
     binary="$tmp/depkit"
 }
 
 download() {
     command -v curl >/dev/null 2>&1 || fail "curl is required to download a release"
     if [ -z "$version" ]; then
-        latest=$(curl -fsSLI -o /dev/null -w '%{url_effective}' "$releases/latest") ||
-            fail "cannot reach $releases"
+        begin "Looking for the latest release"
+        fetch -I -o /dev/null -w '%{url_effective}' "$releases/latest" >"$tmp/latest"
+        latest=$(cat "$tmp/latest")
         case "$latest" in
             */tag/v*) version=${latest##*/tag/v} ;;
             *) fail "no published release at $releases" ;;
         esac
+        finish "✓"
     fi
     case "$version" in
         "" | *[!0-9A-Za-z.+-]*) fail "invalid version: $version" ;;
     esac
     platform
     archive="deploykit_${version}_${os}_${arch}.tar.gz"
-    echo "Downloading Deploykit $version for $os/$arch"
+    begin "Downloading Deploykit $version for $os/$arch"
     for file in "$archive" "$archive.sha256"; do
-        curl -fsSL --retry 3 -o "$tmp/$file" "$releases/download/v$version/$file" ||
-            fail "cannot download $releases/download/v$version/$file"
+        fetch -o "$tmp/$file" "$releases/download/v$version/$file"
     done
     verify "$tmp" "$archive"
     unpack "$tmp/$archive"
+    finish "✓"
 }
 
 # Builds from the checkout $1, or uses the archive that `make dist` left there.

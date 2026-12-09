@@ -4,6 +4,7 @@ use crate::{
     lang::{self, msg, say, tr},
     process,
     state::Project,
+    update,
 };
 use anyhow::{Context, Result, bail, ensure};
 use clap::{Command, CommandFactory, FromArgMatches, Parser, Subcommand};
@@ -65,6 +66,12 @@ enum Action {
     },
     /// Stop the environment and keep its volumes.
     Down,
+    /// Replace this command with the latest published release.
+    Update {
+        /// Release to install instead of the latest one.
+        #[arg(value_name = "VERSION")]
+        version: Option<String>,
+    },
     #[command(hide = true)]
     Version,
 }
@@ -123,6 +130,14 @@ const HELP_FR: &[(&str, &str)] = &[
     (
         "Stop the environment and keep its volumes",
         "Arrêter l’environnement en conservant ses volumes",
+    ),
+    (
+        "Replace this command with the latest published release",
+        "Remplacer cette commande par la dernière version publiée",
+    ),
+    (
+        "Release to install instead of the latest one",
+        "Version à installer au lieu de la dernière",
     ),
     (
         "Apply the given or detected choices without asking questions",
@@ -328,6 +343,10 @@ pub fn run() -> Result<()> {
             "nom d’environnement invalide (1 à 32 minuscules, chiffres ou tirets)"
         )
     );
+    // The update concerns the command itself and needs no project.
+    if let Some(Action::Update { version }) = &cli.action {
+        return update::update(version.as_deref(), cli.dry_run);
+    }
     let root = process::project_root(cli.dry_run)?;
     let action = match cli.action {
         Some(a) => a,
@@ -366,7 +385,7 @@ pub fn run() -> Result<()> {
                     .down(cli.dry_run)
                     .map_err(|err| config::deployment_error(err, cli.dry_run)),
                 Action::Logs { follow, service } => p.logs(follow, service.as_deref()),
-                Action::Version | Action::Init(_) => unreachable!(),
+                Action::Version | Action::Init(_) | Action::Update { .. } => unreachable!(),
             }
         }
     }

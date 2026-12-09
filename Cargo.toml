@@ -1,6 +1,6 @@
 [package]
 name = "deploykit"
-version = "0.4.1"
+version = "0.4.2"
 edition = "2024"
 rust-version = "1.89"
 description = "Git and Docker Compose deployment CLI for a standalone server"

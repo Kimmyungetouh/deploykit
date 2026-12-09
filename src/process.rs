@@ -89,6 +89,27 @@ pub fn output(cmd: &mut Command) -> Result<Vec<u8>> {
     Ok(out.stdout)
 }
 
+/// Runs a command without showing its output. A failure reports what the
+/// command wrote on its standard error.
+pub fn captured(cmd: &mut Command) -> Result<String> {
+    let out = cmd
+        .stdin(Stdio::null())
+        .output()
+        .with_context(|| starting(cmd))?;
+    let program = cmd.get_program().to_string_lossy();
+    let said = String::from_utf8_lossy(&out.stderr);
+    let said = said.trim();
+    let separator = if said.is_empty() { "" } else { ": " };
+    ensure!(
+        out.status.success(),
+        "{program} ({}){separator}{said}",
+        out.status
+    );
+    Ok(String::from_utf8_lossy(&out.stdout)
+        .trim_end_matches(['\n', '\r'])
+        .to_owned())
+}
+
 pub fn text(cmd: &mut Command) -> Result<String> {
     Ok(String::from_utf8(output(cmd)?)?
         .trim_end_matches(['\n', '\r'])

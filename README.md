@@ -19,16 +19,18 @@ curl -fsSL https://raw.githubusercontent.com/Kimmyungetouh/deploykit/main/instal
 The script detects the system and the architecture, downloads the matching archive from the [releases page](https://github.com/Kimmyungetouh/deploykit/releases), verifies its SHA-256 checksum and installs the `depkit` command in `~/.local/bin`. It then says whether this directory is missing from `PATH` and whether Git, Docker or the Compose plugin is missing. It does not install them. Options go after `sh -s --`:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/Kimmyungetouh/deploykit/main/install.sh | sh -s -- --version 0.4.1 --bin-dir /usr/local/bin
+curl -fsSL https://raw.githubusercontent.com/Kimmyungetouh/deploykit/main/install.sh | sh -s -- --version 0.4.2 --bin-dir /usr/local/bin
 ```
 
-`--version` picks a release instead of the latest one, and `--bin-dir` picks the directory that receives the command. Running the same command again upgrades the installation.
+`--version` picks a release instead of the latest one, and `--bin-dir` picks the directory that receives the command.
+
+Once installed, `depkit update` replaces the command with the latest release. It downloads the archive of the platform with `curl`, verifies its SHA-256 checksum, checks that the new command runs, then replaces the file in place. `depkit update 0.4.1` installs a given release, and `depkit update --dry-run` only says which release would be installed. Run it with the account that owns the installation directory.
 
 Each `vX.Y.Z` tag publishes the archives and their checksums. To install without piping a script into a shell, download the archive of your platform, verify it, extract it and run the installer it contains.
 
 ```sh
 # Example for a Linux x86-64 server
-version=0.4.1
+version=0.4.2
 base="https://github.com/Kimmyungetouh/deploykit/releases/download/v$version"
 curl -fsSLO "$base/deploykit_${version}_linux_amd64.tar.gz"
 curl -fsSLO "$base/deploykit_${version}_linux_amd64.tar.gz.sha256"
@@ -157,6 +159,7 @@ Running `depkit` in a terminal opens the menu. The direct commands also run with
 | `depkit rollback [release]` | Restores the previous application release, or the last healthy release after a failed attempt or a stop. With an argument, reactivates the named release. |
 | `depkit prune [--keep N]` | Deletes the directories and the images of the releases beyond the N most recent ones, 5 by default. |
 | `depkit down` | Stops the environment and removes its containers and networks. The volumes, the images and the releases remain. |
+| `depkit update [version]` | Replaces the `depkit` command with the latest published release, or with the given one. Works from any directory. |
 
 Use `--env preprod` or `DEPLOYKIT_ENV=preprod` to choose the environment. The default is `local`. One clone per environment gives each its own secrets, ports and database. The name of the Compose project depends on the path of the clone and on the environment name. A stack that already runs in production under another name needs an explicit switch, in particular for the volumes, the proxy and the ports. For a remote branch, fetch the revision with Git before you deploy it.
 

@@ -9,6 +9,7 @@ mod process;
 mod state;
 #[cfg(test)]
 mod tests;
+mod update;
 
 fn main() -> std::process::ExitCode {
     match cli::run() {

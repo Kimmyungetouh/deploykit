@@ -19,16 +19,18 @@ curl -fsSL https://raw.githubusercontent.com/Kimmyungetouh/deploykit/main/instal
 Le script détecte le système et l’architecture, télécharge l’archive correspondante depuis la [page des releases](https://github.com/Kimmyungetouh/deploykit/releases), vérifie sa somme SHA-256 et installe la commande `depkit` dans `~/.local/bin`. Il signale ensuite si ce dossier manque dans le `PATH` et si Git, Docker ou le plugin Compose sont absents. Il ne les installe pas. Les options se placent après `sh -s --` :
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/Kimmyungetouh/deploykit/main/install.sh | sh -s -- --version 0.4.1 --bin-dir /usr/local/bin
+curl -fsSL https://raw.githubusercontent.com/Kimmyungetouh/deploykit/main/install.sh | sh -s -- --version 0.4.2 --bin-dir /usr/local/bin
 ```
 
-`--version` choisit une version au lieu de la dernière, et `--bin-dir` choisit le dossier qui reçoit la commande. Relancer la même commande met l’installation à jour.
+`--version` choisit une version au lieu de la dernière, et `--bin-dir` choisit le dossier qui reçoit la commande.
+
+Une fois installé, `depkit update` remplace la commande par la dernière version publiée. Il télécharge l’archive de la plateforme avec `curl`, vérifie sa somme SHA-256, contrôle que la nouvelle commande s’exécute, puis remplace le fichier en place. `depkit update 0.4.1` installe une version donnée, et `depkit update --dry-run` indique seulement quelle version serait installée. Le lancer avec le compte propriétaire du dossier d’installation.
 
 Chaque tag `vX.Y.Z` publie les archives et leurs sommes. Pour installer sans passer un script à un shell, télécharger l’archive de sa plateforme, la vérifier, l’extraire et lancer le programme d’installation qu’elle contient.
 
 ```sh
 # Exemple pour un serveur Linux x86-64
-version=0.4.1
+version=0.4.2
 base="https://github.com/Kimmyungetouh/deploykit/releases/download/v$version"
 curl -fsSLO "$base/deploykit_${version}_linux_amd64.tar.gz"
 curl -fsSLO "$base/deploykit_${version}_linux_amd64.tar.gz.sha256"
@@ -157,6 +159,7 @@ Lancer `depkit` dans un terminal ouvre le menu. Les commandes directes s’exéc
 | `depkit rollback [version]` | Rétablit la version applicative précédente, ou la dernière version saine après une tentative inaboutie ou un arrêt. Avec un argument, réactive la version désignée. |
 | `depkit prune [--keep N]` | Supprime les dossiers et les images des versions au-delà des N plus récentes, 5 par défaut. |
 | `depkit down` | Arrête l’environnement et supprime ses conteneurs et ses réseaux. Les volumes, les images et les versions restent. |
+| `depkit update [version]` | Remplace la commande `depkit` par la dernière version publiée, ou par celle indiquée. Fonctionne depuis n’importe quel dossier. |
 
 Utiliser `--env preprod` ou `DEPLOYKIT_ENV=preprod` pour choisir l’environnement. Le défaut est `local`. Un clone par environnement permet d’attribuer à chacun ses secrets, ses ports et sa base. Le nom du projet Compose dépend du chemin du clone et du nom d’environnement. Une pile déjà en production sous un autre nom demande une bascule explicite, notamment pour les volumes, le proxy et les ports. Pour une branche distante, récupérer la révision avec Git avant de la déployer.
 
