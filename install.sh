@@ -5,7 +5,7 @@
 #   curl -fsSL https://raw.githubusercontent.com/Kimmyungetouh/deploykit/main/install.sh | sh
 # With options:
 #   curl -fsSL https://raw.githubusercontent.com/Kimmyungetouh/deploykit/main/install.sh |
-#       sh -s -- --version 0.4.2 --bin-dir /usr/local/bin
+#       sh -s -- --version 0.5.0 --bin-dir /usr/local/bin
 #
 # Run from an extracted release archive or from a source checkout, it installs
 # the local copy and downloads nothing.
