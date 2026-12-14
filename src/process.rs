@@ -2,12 +2,78 @@ use crate::lang::msg;
 use anyhow::{Context, Result, ensure};
 use std::{
     ffi::OsStr,
-    io::Write,
+    io::{self, IsTerminal, Write},
+    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::{Command, Output, Stdio},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     thread,
     time::{Duration, Instant},
 };
+
+const FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+
+/// Runs one step that can take a while. In a terminal, a spinner turns next to the
+/// label until the step ends, then a mark replaces it. Elsewhere the label is
+/// printed once.
+pub fn step<T>(label: &str, work: impl FnOnce() -> Result<T>) -> Result<T> {
+    if !io::stderr().is_terminal() {
+        println!("{label}");
+        return work();
+    }
+    let done = Arc::new(AtomicBool::new(false));
+    let spinner = {
+        let (done, label) = (Arc::clone(&done), label.to_owned());
+        thread::spawn(move || {
+            for frame in FRAMES.iter().cycle() {
+                if done.load(Ordering::Relaxed) {
+                    break;
+                }
+                eprint!("\r{frame} {label}");
+                let _ = io::stderr().flush();
+                thread::sleep(Duration::from_millis(80));
+            }
+        })
+    };
+    let result = work();
+    done.store(true, Ordering::Relaxed);
+    let _ = spinner.join();
+    eprintln!("\r{} {label}", if result.is_ok() { "✓" } else { "✗" });
+    result
+}
+
+/// Whether `program` is a command of the PATH.
+pub fn on_path(program: &str) -> bool {
+    std::env::var_os("PATH").is_some_and(|path| {
+        std::env::split_paths(&path).any(|dir| {
+            std::fs::metadata(dir.join(program))
+                .is_ok_and(|info| info.is_file() && info.permissions().mode() & 0o111 != 0)
+        })
+    })
+}
+
+/// Runs a command that reads `input` and returns everything it wrote. The
+/// input is written from a thread, so a command that answers before it has
+/// read everything cannot block.
+pub fn exchange(cmd: &mut Command, input: &[u8]) -> Result<Output> {
+    let mut child = cmd
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .with_context(|| starting(cmd))?;
+    let mut stdin = child.stdin.take().expect("piped stdin");
+    let input = input.to_vec();
+    let writer = thread::spawn(move || {
+        let _ = stdin.write_all(&input);
+    });
+    let out = child.wait_with_output()?;
+    let _ = writer.join();
+    Ok(out)
+}
 
 pub fn command(dir: &Path, program: &str) -> Command {
     let mut cmd = Command::new(program);

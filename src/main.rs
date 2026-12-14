@@ -1,8 +1,10 @@
+mod ai;
 mod cli;
 mod compose;
 mod config;
 mod deploy;
 mod detect;
+mod diagnose;
 mod init;
 mod lang;
 mod process;

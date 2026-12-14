@@ -313,6 +313,22 @@ impl Project {
     pub fn save(&self, s: &State) -> Result<()> {
         write_json(&self.dir.join("state.json"), s)
     }
+    /// The error of the last deployment or rollback, when it failed.
+    pub fn failure(&self) -> Option<String> {
+        fs::read_to_string(self.dir.join("failure.txt"))
+            .ok()
+            .map(|text| text.trim().to_owned())
+            .filter(|text| !text.is_empty())
+    }
+    /// Keeps the error of a deployment or of a rollback for `diagnose`, and
+    /// forgets it after a success. The record is a help: it never fails.
+    pub fn record_failure(&self, error: Option<&anyhow::Error>) {
+        let file = self.dir.join("failure.txt");
+        let _ = match error {
+            Some(error) if self.dir.is_dir() => fs::write(file, format!("{error:#}\n")),
+            _ => fs::remove_file(file),
+        };
+    }
     pub fn lock(&self) -> Result<File> {
         self.claim(true)?;
         private_dir(&self.dir)?;

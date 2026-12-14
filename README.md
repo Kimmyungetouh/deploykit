@@ -2,7 +2,7 @@
 
 [Version française](README.fr.md)
 
-Deploykit is a CLI written in Rust that deploys a Git revision to a Docker Compose server. Its wizard adopts the Compose files of a project or generates one from a Dockerfile or an image. The same binary then deploys from a terminal or a CI system and reactivates an earlier release.
+Deploykit is a CLI written in Rust that deploys a Git revision to a Docker Compose server. Its wizard adopts the Compose files of a project or generates one from a Dockerfile or an image. The same binary then deploys from a terminal or a CI system and reactivates an earlier release. On request, an AI tool of the machine writes the missing deployment files and explains a failed deployment.
 
 The CLI prints its messages and its help in English. Set `DEPLOYKIT_LANG=fr` to get them in French.
 
@@ -81,6 +81,30 @@ depkit init --yes --dockerfile Dockerfile --port 8000 \
 ```
 
 The commands are arrays of Docker arguments. `.env.example` describes the local entries. For PostgreSQL, set `POSTGRES_PASSWORD` in `.env` before `check`. The application containers receive the `PGHOST`, `PGUSER`, `PGDATABASE` and `PGPASSWORD` variables. If the framework reads a URL, set it in its environment too. The web port is published on the loopback interface by default.
+
+### Generate the files with an AI tool
+
+`depkit init --ai` asks an AI tool installed on the machine to write what the project lacks: usually a `Dockerfile`, a `.dockerignore`, a Compose file with a health check, `deploykit.toml` and `.env.example`. It also works for a project that has no deployment file at all. This option requires Deploykit 0.6.0 or later.
+
+```sh
+depkit init --ai
+depkit init --ai codex --postgres --domain app.example.com
+DEPLOYKIT_AI_MODEL=qwen3:14b depkit init --ai ollama
+```
+
+Deploykit calls Claude Code (`claude`), Codex (`codex`) or Ollama, with the account or the models already set up for them. It stores no key. `--ai` takes the name of the tool. Without a name, `DEPLOYKIT_AI` chooses it, then the first tool installed, in that order. `DEPLOYKIT_AI_MODEL` names the model. Ollama needs it when it has several models and no terminal to ask in, and `OLLAMA_HOST` gives the address of a server other than the local one. The other options of `init`, such as `--postgres`, `--domain` or `--port`, become requests to the tool. In a terminal, the wizard also asks for instructions in your own words.
+
+The tool receives the names of the files of the repository and the content of the manifests, the Dockerfiles, the Compose files and `.env.example`, with the beginning of the README and of a few source files that show how the application starts. The command prints this list before it asks. The local `.env` files are never sent: the tool only learns the names of their variables. `depkit init --ai --dry-run` shows what would be sent and contacts no tool.
+
+The tool only returns text. It runs without the right to write files or to run commands, and Deploykit writes the files itself once the proposal passes these checks.
+
+- Each path stays inside the project and is neither a `.env` file nor under `.git`.
+- An existing file is replaced only if it is a deployment file that was sent in full. The source of the application is read only.
+- `deploykit.toml` is valid, `docker compose config` accepts the Compose files, and each Dockerfile that a build names is present.
+
+A refused proposal goes back to the tool with the reason, three times at most. The accepted files are then listed, shown on request, and written after you confirm. `--yes` writes them without asking.
+
+These checks do not build the image: read the files, then deploy. The quality depends on the model, and a small local model often gives no usable proposal. The command then stops without writing anything.
 
 ### Phoenix and Ruby on Rails
 
@@ -165,6 +189,7 @@ Running `depkit` in a terminal opens the menu. The direct commands also run with
 | `depkit deploy [revision]` | Builds or pulls the images of a Git revision, then starts the release. The default is `HEAD`, the commit of the clone. A branch name designates the branch of `origin`, fetched first. |
 | `depkit status` | Shows the Compose project, the last healthy release, the previous one, the current or interrupted attempt and the containers. |
 | `depkit logs [-f] [service]` | Shows the latest logs. `-f` follows new entries. |
+| `depkit diagnose [file] [--ai tool]` | Asks an AI tool why the deployment fails and how to fix it. |
 | `depkit releases` | Lists the recorded healthy releases, most recent first, with their deployment date. |
 | `depkit rollback [release]` | Restores the previous application release, or the last healthy release after a failed attempt or a stop. With an argument, reactivates the named release. |
 | `depkit prune [--keep N]` | Deletes the directories and the images of the releases beyond the N most recent ones, 5 by default. |
@@ -202,6 +227,19 @@ depkit compose exec web sh
 
 The `--env` and `--dry-run` options go before `compose`. Use `deploy`, `rollback` and `down` to change what runs: Deploykit does not record an `up` or a `down` given this way.
 
+### Diagnose a failure with an AI tool
+
+```sh
+depkit diagnose
+depkit diagnose deploy.log --ai claude
+```
+
+`depkit diagnose` gathers what explains a failed deployment, then asks the tool for the cause and the fix. It sends the step where the attempt stopped and the error that Deploykit reported, the refusal of `docker compose config` if there is one, and for each container its state, its exit code, the error of the Docker engine, its health probe, its network mode, its published ports and its last log lines. It adds the files of the project as `init --ai` does. When the attempt stopped while building, Deploykit runs the build again to read its error. A file given as argument adds the output of a command that you kept, and a hyphen reads the standard input. This command requires Deploykit 0.6.0 or later, and the tool is chosen as for `init --ai`.
+
+Before anything is sent, the values of the local `.env` files that look like secrets are replaced by the name of their variable: those of a variable whose name contains a word such as `KEY`, `TOKEN`, `SECRET` or `PASSWORD`, the long generated values and the passwords of URLs. Addresses and ports are kept, because a network failure cannot be understood without them. Logs can hold other private data: `depkit diagnose --dry-run` lists what would be sent.
+
+The answer gives the cause, the evidence and the steps to follow. When the fix changes deployment files, Deploykit shows the differences and writes them after you confirm in a terminal. Commit them, then deploy again. When no deployment failed and every container runs, the command asks nothing.
+
 ### Return to a release, prune, stop
 
 `depkit releases` shows the identifier, the commit and the date of each release. `depkit rollback <release>` accepts this identifier or the beginning of the commit, with at least four characters. If several releases share this commit, the most recent one is chosen. The replaced release becomes the previous release.
@@ -235,7 +273,7 @@ depkit init --dry-run
 
 The simulated deployment reads the versioned blobs without running the checkout filters of Git. The configuration files must be usable as they are versioned. The other files managed by Git LFS can remain pointers during the simulation.
 
-`init --dry-run` checks for collisions and shows the names of the proposed files. The Compose plugin is used to examine an existing Compose file. In a terminal, the wizard asks the configuration questions unless `--yes` is given, then ends after the preview. Without a terminal, it applies the given choices and the defaults of `--yes`. If several Compose files are detected, give `--compose`. Without a Compose file or a Dockerfile, give `--image`.
+`init --dry-run` checks for collisions and shows the names of the proposed files. The Compose plugin is used to examine an existing Compose file. In a terminal, the wizard asks the configuration questions unless `--yes` is given, then ends after the preview. Without a terminal, it applies the given choices and the defaults of `--yes`. If several Compose files are detected, give `--compose`. Without a Compose file or a Dockerfile, give `--image`. With `--ai`, the simulation lists what the tool would receive and contacts none; `diagnose --dry-run` does the same.
 
 `prune --dry-run` lists the releases that would be deleted and `down --dry-run` describes the stop. These two simulations read the recorded state without querying the Docker engine.
 

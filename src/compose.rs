@@ -1,7 +1,7 @@
 use crate::{
     config::Settings,
     lang::{msg, say, tr},
-    process::{command, output, run, run_within, text},
+    process::{captured, command, output, run, run_within, text},
     state::{Project, read_json, write_json},
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -219,6 +219,15 @@ impl Model {
     }
 }
 
+/// Options of `docker compose config` that read the files as they are written.
+const DISCOVERY: [&str; 5] = [
+    "--no-interpolate",
+    "--no-env-resolution",
+    "--no-normalize",
+    "--no-consistency",
+    "--no-path-resolution",
+];
+
 pub struct Compose<'a> {
     pub dir: &'a Path,
     project: &'a Project,
@@ -259,17 +268,57 @@ impl<'a> Compose<'a> {
     pub fn passthrough(&self, args: &[String]) -> Result<()> {
         run(self.cmd(false).args(args))
     }
+    /// Reads the services of Compose files whose variables and paths cannot
+    /// be resolved yet. A refusal reports what Compose said.
+    pub fn outline(&self) -> Result<Model> {
+        let mut cmd = self.cmd(true);
+        cmd.args(["config", "--format", "json"]).args(DISCOVERY);
+        let model: Model = serde_json::from_str(&captured(&mut cmd)?)
+            .ok()
+            .context(tr("invalid Compose model", "modèle Compose invalide"))?;
+        ensure!(
+            !model.services.is_empty(),
+            tr(
+                "the Compose file declares no service",
+                "Compose ne déclare aucun service"
+            )
+        );
+        Ok(model)
+    }
+    /// What Compose says when it refuses the configuration of this host.
+    pub fn config_error(&self) -> Option<String> {
+        let out = self
+            .cmd(false)
+            .args(["config", "--quiet"])
+            .stdin(Stdio::null())
+            .output()
+            .ok()?;
+        (!out.status.success()).then(|| String::from_utf8_lossy(&out.stderr).trim().to_owned())
+    }
+    /// Builds the images of a release again, with the build file that its
+    /// deployment wrote, and returns what the build printed when it fails.
+    pub fn build_error(&self, build_file: &Path) -> Result<Option<String>> {
+        let out = self
+            .cmd(false)
+            .env("BUILDKIT_PROGRESS", "plain")
+            .arg("-f")
+            .arg(build_file)
+            .arg("build")
+            .stdin(Stdio::null())
+            .output()?;
+        Ok((!out.status.success()).then(|| {
+            format!(
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            )
+        }))
+    }
     pub fn model(&self, discovery: bool, dry_run: bool) -> Result<Model> {
         let mut cmd = self.cmd(discovery);
         cmd.args(["config", "--format", "json"]);
         if discovery {
-            cmd.args([
-                "--no-interpolate",
-                "--no-env-resolution",
-                "--no-normalize",
-                "--no-consistency",
-                "--no-path-resolution",
-            ]);
+            cmd.args(DISCOVERY);
         }
         let m: Model = if dry_run {
             // Compose diagnostics can quote interpolated settings and invalid .env lines.

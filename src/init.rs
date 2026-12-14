@@ -1,3 +1,4 @@
+mod assist;
 mod scaffold;
 use crate::{
     cli::{ask, confirm, interactive},
@@ -25,6 +26,9 @@ pub struct Options {
     /// Apply the given or detected choices without asking questions.
     #[arg(long)]
     yes: bool,
+    /// Let an AI tool write the missing deployment files: claude, codex or ollama (default: DEPLOYKIT_AI, then the first one installed).
+    #[arg(long, value_name = "TOOL", num_args = 0..=1, default_missing_value = "auto")]
+    ai: Option<String>,
     /// Existing Compose file, repeatable in merge order.
     #[arg(long = "compose", value_name = "FILE")]
     compose_files: Vec<String>,
@@ -96,6 +100,9 @@ pub fn initialize(root: &Path, env: &str, mut o: Options, dry_run: bool) -> Resu
             "Simulation de l’initialisation."
         );
         o.yes |= !has_terminal;
+    }
+    if o.ai.is_some() {
+        return assist::initialize(root, env, &o, dry_run);
     }
     let framework = detect::framework(root);
     say!(

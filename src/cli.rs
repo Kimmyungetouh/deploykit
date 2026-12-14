@@ -33,7 +33,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Action {
-    /// Adopt a Compose file or generate one with the wizard.
+    /// Adopt a Compose file, or generate the deployment files with the wizard or an AI tool.
     Init(Box<Options>),
     /// Validate the current project.
     Check,
@@ -53,6 +53,15 @@ enum Action {
     },
     /// Show the releases and the containers.
     Status,
+    /// Ask an AI tool why the deployment fails and how to fix it.
+    Diagnose {
+        /// File that holds the output of the failed command; a hyphen reads the standard input.
+        #[arg(value_name = "FILE")]
+        output: Option<String>,
+        /// AI tool to ask: claude, codex or ollama (default: DEPLOYKIT_AI, then the first one installed).
+        #[arg(long, value_name = "TOOL")]
+        ai: Option<String>,
+    },
     /// Read the logs of the containers.
     Logs {
         #[arg(short = 'f', long)]
@@ -111,8 +120,8 @@ const HELP_FR: &[(&str, &str)] = &[
         "Simuler les opérations qui modifient le projet ou le déploiement",
     ),
     (
-        "Adopt a Compose file or generate one with the wizard",
-        "Adopter un Compose ou le générer avec l’assistant",
+        "Adopt a Compose file, or generate the deployment files with the wizard or an AI tool",
+        "Adopter un Compose, ou générer les fichiers de déploiement avec l’assistant ou un outil d’IA",
     ),
     ("Validate the current project", "Valider le projet courant"),
     (
@@ -142,6 +151,22 @@ const HELP_FR: &[(&str, &str)] = &[
     (
         "Show the releases and the containers",
         "Afficher les versions et les conteneurs",
+    ),
+    (
+        "Ask an AI tool why the deployment fails and how to fix it",
+        "Demander à un outil d’IA pourquoi le déploiement échoue et comment le corriger",
+    ),
+    (
+        "File that holds the output of the failed command; a hyphen reads the standard input",
+        "Fichier qui contient la sortie de la commande en échec ; un tiret lit l’entrée standard",
+    ),
+    (
+        "AI tool to ask: claude, codex or ollama (default: DEPLOYKIT_AI, then the first one installed)",
+        "Outil d’IA à interroger : claude, codex ou ollama (défaut : DEPLOYKIT_AI, puis le premier installé)",
+    ),
+    (
+        "Let an AI tool write the missing deployment files: claude, codex or ollama (default: DEPLOYKIT_AI, then the first one installed)",
+        "Laisser un outil d’IA écrire les fichiers de déploiement manquants : claude, codex ou ollama (défaut : DEPLOYKIT_AI, puis le premier installé)",
     ),
     (
         "Read the logs of the containers",
@@ -392,8 +417,8 @@ fn menu(root: &Path, env: &str, dry_run: bool) -> Result<Option<Action>> {
         );
     }
     say!(
-        "1. Service status\n2. Deploy a revision\n3. Logs\n4. Return to the previous release\n5. Validate the configuration\n6. Recorded releases\n7. Prune old releases\n8. Stop the environment\n0. Quit",
-        "1. État des services\n2. Déployer une révision\n3. Journaux\n4. Revenir à la version précédente\n5. Valider la configuration\n6. Versions enregistrées\n7. Nettoyer les anciennes versions\n8. Arrêter l’environnement\n0. Quitter"
+        "1. Service status\n2. Deploy a revision\n3. Logs\n4. Return to the previous release\n5. Validate the configuration\n6. Recorded releases\n7. Prune old releases\n8. Stop the environment\n9. Diagnose a failure with an AI tool\n0. Quit",
+        "1. État des services\n2. Déployer une révision\n3. Journaux\n4. Revenir à la version précédente\n5. Valider la configuration\n6. Versions enregistrées\n7. Nettoyer les anciennes versions\n8. Arrêter l’environnement\n9. Diagnostiquer un échec avec un outil d’IA\n0. Quitter"
     );
     let action = match ask(tr("Choice", "Choix"), "1")?.as_str() {
         "1" => Action::Status,
@@ -433,6 +458,10 @@ fn menu(root: &Path, env: &str, dry_run: bool) -> Result<Option<Action>> {
         {
             Action::Down
         }
+        "9" => Action::Diagnose {
+            output: None,
+            ai: None,
+        },
         "0" | "4" | "8" => return Ok(None),
         n => bail!(msg!("unknown choice: {n}", "choix inconnu : {n}")),
     };
@@ -483,6 +512,13 @@ pub fn run() -> Result<()> {
             }
         };
     }
+    // Keeps the outcome of a deployment or of a rollback for `diagnose`.
+    let recorded = |p: &Project, result: Result<()>| {
+        if !cli.dry_run {
+            p.record_failure(result.as_ref().err());
+        }
+        result
+    };
     let action = match cli.action {
         Some(a) => a,
         None if interactive() => match menu(&root, &env, cli.dry_run)? {
@@ -506,13 +542,13 @@ pub fn run() -> Result<()> {
             let p = Project::new(root, env, project)?;
             match action {
                 Action::Check => p.check(),
-                Action::Deploy { revision } => p
-                    .deploy(&revision, cli.dry_run)
+                Action::Deploy { revision } => recorded(&p, p.deploy(&revision, cli.dry_run))
                     .map_err(|err| config::deployment_error(err, cli.dry_run)),
                 Action::Status => p.status(),
-                Action::Rollback { version } => p
-                    .rollback(version.as_deref(), cli.dry_run)
-                    .map_err(|err| config::deployment_error(err, cli.dry_run)),
+                Action::Rollback { version } => {
+                    recorded(&p, p.rollback(version.as_deref(), cli.dry_run))
+                        .map_err(|err| config::deployment_error(err, cli.dry_run))
+                }
                 Action::Releases => p.releases(),
                 Action::Prune { keep } => p
                     .prune(keep, cli.dry_run)
@@ -521,6 +557,9 @@ pub fn run() -> Result<()> {
                     .down(cli.dry_run)
                     .map_err(|err| config::deployment_error(err, cli.dry_run)),
                 Action::Logs { follow, service } => p.logs(follow, service.as_deref()),
+                Action::Diagnose { output, ai } => {
+                    p.diagnose(output.as_deref(), ai.as_deref(), cli.dry_run)
+                }
                 Action::Compose { args } => p.compose(&args, cli.dry_run),
                 Action::Version | Action::Init(_) | Action::Update { .. } | Action::Env { .. } => {
                     unreachable!()

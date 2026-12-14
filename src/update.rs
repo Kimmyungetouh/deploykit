@@ -2,58 +2,21 @@
 
 use crate::{
     lang::{msg, say, tr},
-    process,
+    process::{self, step},
 };
 use anyhow::{Context, Result, bail, ensure};
 use sha2::{Digest, Sha256};
 use std::{
     env,
     fs::{self, File, Permissions},
-    io::{self, IsTerminal, Write},
+    io,
     os::unix::fs::PermissionsExt,
     path::Path,
     process::Command,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
-    thread,
-    time::Duration,
 };
 
 const RELEASES: &str = "https://github.com/Kimmyungetouh/deploykit/releases";
 const CURRENT: &str = env!("CARGO_PKG_VERSION");
-
-const FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
-
-/// Runs one step of the update. In a terminal, a spinner turns next to the
-/// label until the step ends, then a mark replaces it. Elsewhere the label is
-/// printed once.
-fn step<T>(label: &str, work: impl FnOnce() -> Result<T>) -> Result<T> {
-    if !io::stderr().is_terminal() {
-        println!("{label}");
-        return work();
-    }
-    let done = Arc::new(AtomicBool::new(false));
-    let spinner = {
-        let (done, label) = (Arc::clone(&done), label.to_owned());
-        thread::spawn(move || {
-            for frame in FRAMES.iter().cycle() {
-                if done.load(Ordering::Relaxed) {
-                    break;
-                }
-                eprint!("\r{frame} {label}");
-                let _ = io::stderr().flush();
-                thread::sleep(Duration::from_millis(80));
-            }
-        })
-    };
-    let result = work();
-    done.store(true, Ordering::Relaxed);
-    let _ = spinner.join();
-    eprintln!("\r{} {label}", if result.is_ok() { "✓" } else { "✗" });
-    result
-}
 
 fn numbers(version: &str) -> Option<Vec<u64>> {
     version.split('.').map(|part| part.parse().ok()).collect()
