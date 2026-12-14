@@ -731,6 +731,10 @@ pub fn survey(root: &Path, env_files: &[String], dry_run: bool) -> Survey {
         }
     };
     files.retain(|path| !environment_file(file_name(path)));
+    // The configuration is read even when Git ignores it.
+    if root.join(config::NAME).is_file() {
+        files.push(config::NAME.into());
+    }
     files.sort_by_key(|path| (path.matches('/').count(), path.clone()));
     files.dedup();
 
@@ -1153,7 +1157,14 @@ pub fn propose(root: &Path, files: &[(String, String)], yes: bool) -> Result<boo
             say!("To create: {path}", "À créer : {path}");
         }
     }
-    if !yes {
+    if yes {
+        // What a replaced file contained stays visible in the output.
+        for (path, content) in files {
+            if root.join(path).is_file() {
+                show(root, path, content)?;
+            }
+        }
+    } else {
         if !interactive() {
             for (path, content) in files {
                 show(root, path, content)?;

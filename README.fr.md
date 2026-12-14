@@ -106,6 +106,8 @@ Une proposition refusée retourne à l’outil avec le motif, trois fois au plus
 
 Ces contrôles ne construisent pas l’image : relire les fichiers, puis déployer. La qualité dépend du modèle, et un petit modèle local ne donne souvent aucune proposition utilisable. La commande s’arrête alors sans rien écrire.
 
+Quand le projet a déjà son `deploykit.toml`, `depkit init --ai` relit les fichiers de déploiement au lieu de les créer. Cela exige Deploykit 0.6.1 ou une version ultérieure. L’outil reçoit la configuration actuelle et ne propose que les changements qui corrigent un problème ou comblent un manque, comme un service sans contrôle de santé ou une migration non déclarée. Les options et vos consignes deviennent des demandes, par exemple `depkit init --ai --postgres` pour ajouter une base de données. Chaque fichier remplacé est affiché sous forme de différences avant d’être écrit, et une relecture qui ne trouve rien n’écrit rien. Sans `--ai`, `init` refuse un projet déjà configuré.
+
 ### Phoenix et Ruby on Rails
 
 Deploykit reconnaît Phoenix par la dépendance `:phoenix` de `mix.exs` et Rails par la gem `rails` de `Gemfile`. Pour un nouveau Compose, le port interne suit `--port`, puis le premier port TCP déclaré par `EXPOSE`, puis le défaut du framework (4000 pour Phoenix et 3000 pour Rails). La commande web provient du Dockerfile ou de l’image.

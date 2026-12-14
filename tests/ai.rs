@@ -261,10 +261,65 @@ fn init_with_ai_writes_the_proposal_once_it_is_valid() -> Result<()> {
         assert!(args.contains(expected), "{expected}\n{args}");
     }
 
-    // A second initialization is refused, as without the tool.
-    let again = fixture.depkit(&["init", "--ai", "claude", "--yes"])?;
+    // Without the tool, a second initialization is refused.
+    let again = fixture.depkit(&["init", "--yes"])?;
     assert!(!again.status.success());
+    assert!(text(&again.stderr).contains("deploykit.toml already exists"));
     assert_eq!(fixture.calls(), 2);
+    Ok(())
+}
+
+#[test]
+fn init_with_ai_reviews_a_project_that_is_already_configured() -> Result<()> {
+    let fixture = Fixture::new(&[("claude", TOOL)])?;
+    let compose = r#"{"services":{"web":{"image":"scratch"}}}"#;
+    let checked =
+        r#"{"services":{"web":{"image":"scratch","healthcheck":{"test":["CMD","true"]}}}}"#;
+    // The configuration stays out of Git, as a clone may keep it.
+    fixture.write(".gitignore", ".env\ndeploykit.toml\n")?;
+    fixture.write("deploykit.toml", &format!("{CONFIG}\n"))?;
+    fixture.write("compose.yaml", &format!("{compose}\n"))?;
+    fixture.answer(
+        1,
+        &format!(
+            "{}<<<NOTES>>>\nThe web service had no health check.\n<<<END>>>\n",
+            block("compose.yaml", checked)
+        ),
+    )?;
+    fixture.answer(2, "<<<NOTES>>>\nNothing needs to change.\n<<<END>>>\n")?;
+
+    let done = fixture.depkit(&["init", "--ai", "claude", "--yes"])?;
+    let out = text(&done.stdout);
+    ensure!(done.status.success(), "{}", text(&done.stderr));
+    for expected in [
+        "This project is already configured",
+        "The web service had no health check.",
+        "To replace: compose.yaml",
+        "-{\"services\":{\"web\":{\"image\":\"scratch\"}}}",
+        "+{\"services\":{\"web\":{\"image\":\"scratch\",\"healthcheck\"",
+        "Files written. Read them, run depkit check",
+    ] {
+        assert!(out.contains(expected), "{expected}\n{out}");
+    }
+    assert_eq!(fixture.read("compose.yaml")?, format!("{checked}\n"));
+    assert_eq!(fixture.read("deploykit.toml")?, format!("{CONFIG}\n"));
+    let sent = fixture.sent(1)?;
+    for expected in [
+        "This project is already configured for Deploykit",
+        "===== deploykit.toml (complete) =====",
+        "===== compose.yaml (complete) =====",
+    ] {
+        assert!(sent.contains(expected), "{expected}\n{sent}");
+    }
+    assert!(!sent.contains("Your answer must contain deploykit.toml"));
+
+    // A review that finds nothing writes nothing.
+    let done = fixture.depkit(&["init", "--ai", "claude", "--yes"])?;
+    let out = text(&done.stdout);
+    ensure!(done.status.success(), "{}", text(&done.stderr));
+    assert!(out.contains("Nothing needs to change."), "{out}");
+    assert!(out.contains("No change is proposed."), "{out}");
+    assert_eq!(fixture.read("compose.yaml")?, format!("{checked}\n"));
     Ok(())
 }
 

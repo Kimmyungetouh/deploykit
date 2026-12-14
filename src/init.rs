@@ -82,9 +82,15 @@ fn exists(path: &Path) -> io::Result<bool> {
 }
 
 pub fn initialize(root: &Path, env: &str, mut o: Options, dry_run: bool) -> Result<()> {
+    // With an AI tool, an existing configuration is reviewed, not created.
+    let configured = exists(&root.join(config::NAME))?;
     ensure!(
-        !exists(&root.join(config::NAME))?,
-        msg!("{} already exists", "{} existe déjà", config::NAME)
+        !configured || o.ai.is_some(),
+        msg!(
+            "{} already exists (depkit init --ai asks an AI tool to review it)",
+            "{} existe déjà (depkit init --ai demande à un outil d’IA de le relire)",
+            config::NAME
+        )
     );
     let has_terminal = interactive();
     ensure!(
@@ -102,7 +108,7 @@ pub fn initialize(root: &Path, env: &str, mut o: Options, dry_run: bool) -> Resu
         o.yes |= !has_terminal;
     }
     if o.ai.is_some() {
-        return assist::initialize(root, env, &o, dry_run);
+        return assist::initialize(root, env, &o, configured, dry_run);
     }
     let framework = detect::framework(root);
     say!(

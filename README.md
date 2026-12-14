@@ -106,6 +106,8 @@ A refused proposal goes back to the tool with the reason, three times at most. T
 
 These checks do not build the image: read the files, then deploy. The quality depends on the model, and a small local model often gives no usable proposal. The command then stops without writing anything.
 
+When the project already has its `deploykit.toml`, `depkit init --ai` reviews the deployment files instead of creating them. This requires Deploykit 0.6.1 or later. The tool receives the current configuration and proposes only the changes that fix a problem or fill a gap, such as a service without a health check or a migration that is not declared. The options and your instructions become requests, for example `depkit init --ai --postgres` to add a database. Each replaced file is shown as a difference before it is written, and a review that finds nothing writes nothing. Without `--ai`, `init` refuses a project that is already configured.
+
 ### Phoenix and Ruby on Rails
 
 Deploykit recognizes Phoenix by the `:phoenix` dependency of `mix.exs` and Rails by the `rails` gem of `Gemfile`. For a new Compose file, the internal port follows `--port`, then the first TCP port declared by `EXPOSE`, then the default of the framework (4000 for Phoenix and 3000 for Rails). The web command comes from the Dockerfile or the image.
